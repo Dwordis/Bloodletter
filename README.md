@@ -57,14 +57,17 @@ Windows only asks to replace files if you had an older version of Bloodletter. I
 
 Bloodletter keeps its files away from the `Data\Gui\Customized` folder that custom UIs use, so you can install the two in any order.
 
-| UI | Works | Good to know |
+| UI or program | Works | Good to know |
 | --- | --- | --- |
 | Default UI | Yes | Nothing to do. |
 | [GigaUI](https://github.com/BooroH/GigaUI) 3.0.0 | Yes | You can update or remove GigaUI without touching Bloodletter. GigaUI's analyzer reads the game's combat logs, and with Bloodletter running each of those covers only one minute. |
 | StrangeUI (June 2019) | Yes | StrangeUI's own login script is kept. If you use its `Aoc.exe` for extras such as the Flash castbars, they show up from the second game start after you install or change something. While one of StrangeUI's raid timer scripts runs, the meter pauses until the timer ends. |
+| [AoC Insight](https://forums.funcom.com/t/aoc-insight-real-time-damage-dps-overlay/291528) 2026.3 | Yes | You do not need to type `/logcombat on`, because Bloodletter keeps logging on. If you start AoC Insight while you are already playing, it only picks up the last minute at most. |
 | Other custom UIs | Should, not tested | If the UI brings its own list of windows (`Data\Gui\Customized\Modules.xml`), Bloodletter adds its one entry when the game starts, and the meter shows up from the next start on. |
 
 GigaUI and StrangeUI were tested with their real files, installed before and after Bloodletter, at the game's login screen. Their own programs were not run: the test repeats what they do to the game's files.
+
+AoC Insight was not run either. A stand-in that reads the combat log the same way ran next to Bloodletter in a simulated raid, and neither of them missed a line.
 
 If you or another addon have lines in the chat scripts `auto_login` or `auto_teleport`, Bloodletter keeps them. They run first.
 
