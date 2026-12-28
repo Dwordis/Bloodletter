@@ -6,6 +6,8 @@ No overlay, no extra program, no injection. Drag the files into your game folder
 
 **[Download the latest version](https://github.com/Dwordis/Bloodletter/releases/latest)**
 
+![Bloodletter in motion: the live ranking, one player's abilities, the six views, threat and four windows at once](screenshots/bloodletter.gif)
+
 ![Four Bloodletter windows: damage, healing, one player's abilities and damage taken](screenshots/overview.png)
 
 *The pictures show real fights with invented player names. They are drawn by a preview tool, so small details can look different in game.*
