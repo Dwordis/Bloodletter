@@ -4,6 +4,7 @@
 | --- | --- |
 | `DamageMeter.as` | The whole window: reading the log, counting, drawing, settings, export |
 | `build.py` | Puts the drop-in files together: the window, the chat scripts, the settings and text files |
+| `basic.lua` | Runs when the game starts: keeps the window in the game's list of windows and the meter's part in the login scripts, and tidies the combat logs |
 | `as2swf.py` | A small ActionScript 2 compiler, so no Flash tools are needed |
 | `text_page.py` | Reads and writes the game's text pages |
 

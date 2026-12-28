@@ -1,8 +1,8 @@
 """Builds the drop-in files in out/: python build.py <game folder with the client's own data>
 Needs Pillow, and the game's art in data/ (see README.md in this folder).
 DamageMeter.swf (DamageMeter.as plus the ability icons and class symbols), DamageMeter.txt (which icon and which classes belong
-to an ability), the chat scripts, the two text pages and the two settings lists."""
-import json, os, shutil, struct, sys, zlib
+to an ability), the chat scripts, the two text pages, the two settings lists and the startup script."""
+import json, os, re, shutil, struct, sys, zlib
 from PIL import Image, ImageChops
 os.chdir(os.path.dirname(os.path.abspath(__file__))); sys.path[:0] = ['.']
 import as2swf, text_page
@@ -61,24 +61,29 @@ if __name__ == '__main__':
         for k, v in d.items(): assert not set(k) & set('~|\n'), k; rows[kind + k[0]] = rows.get(kind + k[0], kind + k[0] + '|') + k + '~' + v + '|'
     t = put(flash + 'DamageMeter.txt', '\n'.join(rows[k] for k in sorted(rows)) + '\n')
     # The client counts a script as one of at most 50 until every waiting line is done, so the login and zone scripts hold the
-    # rounds themselves. dps_tick 1 lets the window read the closed log, 0 lets it check that the log is open again.
+    # rounds themselves: basic.lua copies them in, behind what a custom UI has there. dps_tick 1 lets the window read the closed log, 0 lets it check that the log is open again.
     # The second and third /logcombat on do nothing, unless one before came while the window's read or its check still held the file.
     loop = ('/logcombat off\n/option dps_tick 1\n/logcombat on\n/option dps_tick 0\n/delay %d\n/logcombat on\n/delay %d\n/logcombat on\n/delay %d\n' % (*AGAIN, ROUND - sum(AGAIN))) * ROUNDS + '/bloodletterloop\n'
     head = '# Bloodletter damage meter: %s\n/option MaxChatScrollbackSize 5000\n/logcombat on\n'
-    for n, why in (('auto_login', 'runs by itself when a character logs in'), ('auto_teleport', 'runs by itself when a character changes zone'), ('bloodletterloop', 'lets the window read the combat log')): put('Scripts/' + n, head % why + loop)
+    put('Scripts/bloodletterloop', head % 'lets the window read the combat log' + loop)
     # Typed by a player: dps_tick 2 shows a hidden window, then the reading starts again in place of the script that was running.
     put('Scripts/bloodletter', '# Bloodletter damage meter: shows it, and starts it again if it stopped\n/option dps_tick 2\n/bloodletterloop\n')
     # The export page's links run this with a channel, a title and up to ten rows. A script's line is the only way a link gets into a
     # channel whole: what is typed or pasted is escaped.
     put('Scripts/bloodlettershare', '# Bloodletter damage meter: sends an exported page to a chat channel\n/%1 <a href="text://<font color=#ffcc00>%2</font><br>' + ''.join('<br>%%%d' % n for n in range(3, 13)) + '">[Bloodletter: %2]</a>\n')
     put('Scripts/stopbloodletter', '# Bloodletter damage meter: stops it until the next login or zone\n/logcombat off\nabort\n')
+    # The client's graphics start with require "basic", which looks in the game folder first. This one adds the window to a custom
+    # UI's own list, tidies the logs and loads the client's own.
+    put('basic.lua', open('basic.lua', encoding='utf8').read())
+    put('CombatLogs/README.txt', 'Bloodletter puts its old combat logs here when the game starts, one file a day. You can delete them whenever you like.\r\n')
     v = open(game + '/Data/Gui/Default/Variables.xml', encoding='utf8', newline='').read(); a = v.index('<Root>') + 6; assert v.count('<Root>') == 1
     put('Gui/Default/Variables.xml', v[:a] + '\r\n    <Value name="tdbc_override" value="true" />\r\n    <Value name="dps_tick" value="0" />' + v[a:])
-    # The window's own entry. The client's unfinished developer meter shares the setting and the hotkey, so it is kept for GMs only.
+    # The window's entry in the client's list of windows. The list goes beside Variables.xml, where the client looks before Data: a custom UI
+    # may clear Data/Gui/Customized or bring its own list there. In that case basic.lua adds the entry to it.
+    # The client's unfinished developer meter shares the setting and the hotkey, so it is kept for GMs only.
     m = open(game + '/Data/Gui/Default/Modules.xml', encoding='utf8', newline='').read(); old = '<Module name="DamageMeterWindow" variable="dps_window" />'; assert m.count(old) == m.count('</Root>') == 1
-    m = m.replace(old, old.replace(' />', ' criteria="dps_window &amp;&amp; stat:gmlevel!=0" />'))
-    put('Data/Gui/Customized/Modules.xml', m.replace('</Root>', '  <Module name="DamageMeter" movie="DamageMeter.swf" flags="GMF_CFG_STORE_USER_CONFIG | GMF_DONT_UNLOAD" depth_layer="Top"\n'
-        '    sub_depth="0" config_name="SkillDebugConfig"\n    criteria="guimode &amp; (GUIMODEFLAGS_INPLAY | GUIMODEFLAGS_ENABLEALLGUI)" />\n</Root>'))
+    entry = re.search(r'local ENTRY = \[\[\n(.*?)\]\]', open('basic.lua', encoding='utf8').read(), re.S)[1]
+    put('Gui/Default/Modules.xml', m.replace(old, old.replace(' />', ' criteria="dps_window &amp;&amp; stat:gmlevel!=0" />')).replace('</Root>', entry + '</Root>'))
     quiet = {156046308, 156499940, 125530884, 126197508}; ids = game + '/Data/text/en.tdbl'          # the four chat lines of /logcombat
     for page in (160, 14000):                    # the second one only because the game folder holds an older copy that the setting would bring back
         raw = text_page.resource(game + '/RDB', 1030002, text_page.page_instance(ids, page))[12:]; n, flags, texts = text_page.parse(raw)

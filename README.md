@@ -42,11 +42,26 @@ No overlay, no extra program, no injection. Drag the files into your game folder
 
 Log in with a character and the meter is on the right side of the screen. The first time, a short welcome explains it.
 
-Windows should not ask to replace anything. If it does and you never had Bloodletter, another mod uses the same file. Say no, because the two have to be merged by hand.
+Windows only asks to replace files if you had an older version of Bloodletter. If you never had it, another mod uses the same file. Say no, because the two have to be merged by hand.
 
-**Updating:** replace the files, and delete `Data\Gui\Customized\Modules.bxml`.
+**Updating:** drag the new files in and replace the old ones.
 
-**Removing:** delete the files you copied, and `Data\Gui\Customized\Modules.bxml`.
+**Removing:** delete the files you copied, including `basic.lua` and the `Gui` folder in the game folder. In the `Scripts` folder, delete `auto_login` and `auto_teleport` too, which Bloodletter makes when the game starts. If your UI has its own lines in them, delete only from the first line that starts with `# Bloodletter damage meter` to the end. If `Data\Gui\Customized` has a file `Modules-before-Bloodletter.xml`, that is your custom UI's own list: delete `Modules.xml` there and give this one its name.
+
+## Compatibility
+
+Bloodletter keeps its files away from the `Data\Gui\Customized` folder that custom UIs use, so you can install the two in any order.
+
+| UI | Works | Good to know |
+| --- | --- | --- |
+| Default UI | Yes | Nothing to do. |
+| [GigaUI](https://github.com/BooroH/GigaUI) 3.0.0 | Yes | You can update or remove GigaUI without touching Bloodletter. GigaUI's analyzer reads the game's combat logs, and with Bloodletter running each of those covers only one minute. |
+| StrangeUI (June 2019) | Yes | StrangeUI's own login script is kept. If you use its `Aoc.exe` for extras such as the Flash castbars, they show up from the second game start after you install or change something. While one of StrangeUI's raid timer scripts runs, the meter pauses until the timer ends. |
+| Other custom UIs | Should, not tested | If the UI brings its own list of windows (`Data\Gui\Customized\Modules.xml`), Bloodletter adds its one entry when the game starts, and the meter shows up from the next start on. |
+
+GigaUI and StrangeUI were tested with their real files, installed before and after Bloodletter, at the game's login screen. Their own programs were not run: the test repeats what they do to the game's files.
+
+If you or another addon have lines in the chat scripts `auto_login` or `auto_teleport`, Bloodletter keeps them. They run first.
 
 ## Using it
 
@@ -72,12 +87,13 @@ Bar colors: slashing red, piercing pink, crushing brown, fire orange, electrical
 - The log does not name classes either. Other players' classes are worked out from their abilities, so a name can stay gray at first.
 - The log says when somebody gets a buff, but not reliably when it ends. Uptime counts each buff for as long as it normally lasts, or until the player dies. One that is removed early counts for too long.
 - Friendly guards and pets can show up too.
-- Combat logging is always on while you play. The game writes one `CombatLog-....txt` a minute in its folder; delete old ones when you like.
+- Combat logging is always on while you play, and the game writes one `CombatLog-....txt` a minute. When you start the game, Bloodletter puts the old ones together into one file a day in the `CombatLogs` folder, which you can delete whenever you like. Logs you started yourself stay where they are. They cannot be combined while you play, so a long raid leaves about 60 files an hour until the next start. The game has no limit for them: it was tested with 5,000 in the folder.
+- After login and after every loading screen, Bloodletter puts your chat tab on Say. On a loading screen the game knows no commands and sends the addon's lines (`/logcombat on` and the like) as chat, to the channel your tab is on. If you switch the tab to another channel, the next loading screen sends them there, so leave it on Say and write with `/raid`, `/group` or `/guildsay`.
 - `/logcombat` prints nothing in chat any more, and chat history goes back about 13 minutes.
 
 ## How it works
 
-The game can write a combat log, but its own windows cannot read that file while it is open. Two chat scripts, which the game runs by itself at login and after a zone change, close and reopen the log about three times a second. In between, the Bloodletter window reads the new lines. It uses the game's own support for custom windows and scripts, does not change the game's program, and sends nothing anywhere unless you export.
+The game can write a combat log, but its own windows cannot read that file while it is open. Two chat scripts, which the game runs by itself at login and after a zone change, close and reopen the log about three times a second. In between, the Bloodletter window reads the new lines. A small text script, `basic.lua`, runs when the game starts. It adds the meter to a custom UI's list of windows if there is one, puts the meter's part into the two chat scripts, tidies the old logs, and then loads the game's own script of that name. Bloodletter uses the game's own support for custom windows and scripts, does not change the game's program, and sends nothing anywhere unless you export.
 
 The code is in [`src`](src).
 
