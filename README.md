@@ -8,7 +8,7 @@ No overlay, no extra program, no injection. Drag the files into your game folder
 
 ![Four Bloodletter windows: damage, healing, one player's abilities and damage taken](screenshots/overview.png)
 
-*The pictures show real fights with invented player names. They are drawn by the project's preview tool, so small details can look different in game.*
+*The pictures show real fights with invented player names. They are drawn by a preview tool, so small details can look different in game.*
 
 ## Features
 
@@ -89,4 +89,4 @@ This is an early version. In tests, its totals matched real combat logs exactly.
 
 Made by **Dwordis** on GitHub, Discord: **@gangsta_2000**
 
-Bloodletter is a fan project and is not connected to Funcom. Age of Conan, its icons and its interface files belong to their owners.
+Bloodletter is a fan-made addon and is not affiliated with Funcom. Age of Conan and its artwork belong to their respective owners.
