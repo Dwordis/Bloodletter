@@ -4,7 +4,7 @@ A live damage meter for **Age of Conan**, in a window inside the game. It shows 
 
 No overlay, no extra program, no injection. Drag the files into your game folder, log in, and it runs.
 
-**[Download the latest version](https://github.com/Dwordis/Bloodletter/releases/latest)** · **[Get the 50 second video](https://github.com/Dwordis/Bloodletter/releases/download/v0.9.3/Bloodletter-promo.mp4)** (with sound, 8 MB)
+**[Download the latest version](https://github.com/Dwordis/Bloodletter/releases/latest)** · **[Watch the video on YouTube](https://www.youtube.com/watch?v=SFQC5FRvJQo)** (50 seconds)
 
 ![Bloodletter in motion: the live ranking, one player's abilities, the six views, threat and four windows at once](screenshots/bloodletter.gif)
 
