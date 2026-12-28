@@ -6,7 +6,7 @@ import json, os, re, shutil, struct, sys, zlib
 from PIL import Image, ImageChops
 os.chdir(os.path.dirname(os.path.abspath(__file__))); sys.path[:0] = ['.']
 import as2swf, text_page
-ROUND = 300; AGAIN = (10, 30); ROUNDS = 2300; TILE = 24; ACROSS = 42; ART = TILE - 1        # ms between two reads and before each new try to open the log, rounds in one script, icon size in the sheet
+TILE = 24; ACROSS = 42; ART = TILE - 1
 
 # ---------------------------------------------------------------- pictures inside the SWF
 class Bits:
@@ -57,25 +57,22 @@ if __name__ == '__main__':
         p = os.path.join('out', path); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b if isinstance(b, bytes) else b.encode('utf8')); return p
     flash = 'Data/Gui/Default/Flash/'; p = put(flash + 'DamageMeter.swf', movie(open('DamageMeter.as', encoding='utf8').read())); sheet.save('sheet.png'); strip.save('strip.png')
     rows = {}
-    for kind, d in (('i', {k: str(at[v]) for k, v in data['icon'].items()}), ('c', {k: '.'.join(map(str, v)) for k, v in data['cls'].items()}), ('b', {k: '%g' % v for k, v in json.load(open('data/buffs.json', encoding='utf8')).items()})):
+    for kind, d in (('i', {k: str(at[v]) for k, v in data['icon'].items()}), ('c', {k: '.'.join(map(str, v)) for k, v in data['cls'].items()}), ('b', {k: '%g' % v for k, v in json.load(open('data/buffs.json', encoding='utf8')).items()}), ('t', {k: str(v) for k, v in json.load(open('data/threat.json', encoding='utf8')).items()})):
         for k, v in d.items(): assert not set(k) & set('~|\n'), k; rows[kind + k[0]] = rows.get(kind + k[0], kind + k[0] + '|') + k + '~' + v + '|'
     t = put(flash + 'DamageMeter.txt', '\n'.join(rows[k] for k in sorted(rows)) + '\n')
-    # The client counts a script as one of at most 50 until every waiting line is done, so the login and zone scripts hold the
-    # rounds themselves: basic.lua copies them in, behind what a custom UI has there. dps_tick 1 lets the window read the closed log, 0 lets it check that the log is open again.
-    # The second and third /logcombat on do nothing, unless one before came while the window's read or its check still held the file.
-    loop = ('/logcombat off\n/option dps_tick 1\n/logcombat on\n/option dps_tick 0\n/delay %d\n/logcombat on\n/delay %d\n/logcombat on\n/delay %d\n' % (*AGAIN, ROUND - sum(AGAIN))) * ROUNDS + '/bloodletterloop\n'
-    head = '# Bloodletter damage meter: %s\n/option MaxChatScrollbackSize 5000\n/logcombat on\n'
-    put('Scripts/bloodletterloop', head % 'lets the window read the combat log' + loop)
-    # Typed by a player: dps_tick 2 shows a hidden window, then the reading starts again in place of the script that was running.
-    put('Scripts/bloodletter', '# Bloodletter damage meter: shows it, and starts it again if it stopped\n/option dps_tick 2\n/bloodletterloop\n')
+    # The rounds, the switch and the lines in auto_login and auto_teleport are made by basic.lua, on the player's computer.
+    head = '# Bloodletter damage meter: %s\n'
+    put('Scripts/bloodletter', head % 'shows it when it is hidden' + '/option dps_tick 2\n/option dps_tick 0\n')
+    put('Scripts/bloodletteron', head % 'a loading screen is over' + '/option MaxChatScrollbackSize 5000\n/logcombat on\n')
+    for name in ('bloodletterloop', 'bloodletterback', 'bloodletterstart'): put('Scripts/' + name, head % 'empty while the live numbers are off')
     # The export page's links run this with a channel, a title and up to ten rows. A script's line is the only way a link gets into a
     # channel whole: what is typed or pasted is escaped.
     put('Scripts/bloodlettershare', '# Bloodletter damage meter: sends an exported page to a chat channel\n/%1 <a href="text://<font color=#ffcc00>%2</font><br>' + ''.join('<br>%%%d' % n for n in range(3, 13)) + '">[Bloodletter: %2]</a>\n')
-    put('Scripts/stopbloodletter', '# Bloodletter damage meter: stops it until the next login or zone\n/logcombat off\nabort\n')
+    put('Scripts/stopbloodletter', head % 'stops the live numbers until the next loading screen' + 'abort\n')
     # The client's graphics start with require "basic", which looks in the game folder first. This one adds the window to a custom
     # UI's own list, tidies the logs and loads the client's own.
     put('basic.lua', open('basic.lua', encoding='utf8').read())
-    put('CombatLogs/README.txt', 'Bloodletter puts its old combat logs here when the game starts, one file a day. You can delete them whenever you like.\r\n')
+    put('CombatLogs/README.txt', 'Bloodletter puts its old combat logs here, one file a day. You can delete them whenever you like.\r\n')
     v = open(game + '/Data/Gui/Default/Variables.xml', encoding='utf8', newline='').read(); a = v.index('<Root>') + 6; assert v.count('<Root>') == 1
     put('Gui/Default/Variables.xml', v[:a] + '\r\n    <Value name="tdbc_override" value="true" />\r\n    <Value name="dps_tick" value="0" />' + v[a:])
     # The window's entry in the client's list of windows. The list goes beside Variables.xml, where the client looks before Data: a custom UI
@@ -88,4 +85,4 @@ if __name__ == '__main__':
     for page in (160, 14000):                    # the second one only because the game folder holds an older copy that the setting would bring back
         raw = text_page.resource(game + '/RDB', 1030002, text_page.page_instance(ids, page))[12:]; n, flags, texts = text_page.parse(raw)
         put('text/en/%08d.tdbc' % page, text_page.build(n, flags, [(i, w, b'' if page == 160 and i in quiet else x) for i, w, x in texts]))
-    print(len(tiles), 'icons', sheet.size, 'swf', os.path.getsize(p) // 1024, 'KB, table', os.path.getsize(t) // 1024, 'KB, script', os.path.getsize('out/Scripts/bloodletterloop') // 1024, 'KB')
+    print(len(tiles), 'icons', sheet.size, 'swf', os.path.getsize(p) // 1024, 'KB, table', os.path.getsize(t) // 1024, 'KB')

@@ -5,12 +5,21 @@
 -- (Data/Gui/Customized/Modules.xml), the meter's one entry is added to it. Everything else in the lists stays as it is. The game has read
 -- them by then, so a change counts from the next start on.
 --
--- 2. It puts the meter's rounds into the two scripts that the game runs at login and after a zone change (Scripts/auto_login and
--- auto_teleport). What a custom UI or a player has in them stays, and runs first.
--- The chat tab that runs them is put on Say first: on a loading screen the game knows no commands and sends every line of a script to the
--- channel that the tab is on. It happens only here and not in the rounds, so a channel that the player picks later stays.
+-- 2. It runs the switch that starts and stops the live numbers.
+-- The meter reads the combat log in rounds: a script closes the log, the window reads it, the script opens it again. On a loading screen the
+-- game has no character and knows no commands, and there it sends every line of a script to other players as chat. So the rounds must be
+-- over before the character is gone. The game looks for a script of that name before it looks for a command, so while there is a file
+-- Scripts/logcombat, every "/logcombat" runs that file instead, and that ends the rounds without a word.
+-- The game runs this file again whenever its graphics are set up again. The window makes that happen, outside of the loading screen's
+-- dark: it writes "window: leaving" into the game's own log and switches a graphics setting back and forth. Here that line is read:
+--   arrived   the character is there: no guard, the rounds are filled in
+--   leaving   a loading screen begins: guard up, everything that could still start is emptied
+--   returned  the character never left, as with a door or a respawn on the same map: after a while the rounds go on
+--   refused   the same, but the rounds only go on after another "arrived"
+--   stopped   no live numbers wanted: no guard, no rounds
+-- Without such a line nothing is started, so if any part of this fails there are no live numbers, but no chat either.
 --
--- 3. It tidies the combat logs.
+-- 3. It tidies the combat logs, at the start of the game and each time the window calls.
 -- The game writes one log a minute while the meter runs. This puts them together into one file a day in the folder CombatLogs.
 -- Only logs made by the meter are touched: they were switched on more than once. A log you started yourself stays where it is.
 local ENTRY = [[
@@ -48,22 +57,63 @@ local function register()
         local old = read(path); local list = old and add(old); if list and list ~= old then write(path, list) end
     end
 end
+-- The meter's part in the two scripts that the game runs at login and after a zone change. What a custom UI or a player has in them stays,
+-- and runs first. The last picture of a loading screen takes 5 seconds to fade, and until then the game shows no new one, so without a
+-- warning the character can be gone again. For that long only names of script files follow, which this file can empty.
+-- The wait at the start is needed: the first lines of a script run where it was started, and that may be in the drawing of a frame.
+local START = "# Bloodletter damage meter: starts the live numbers\n/delay 200\n/option dps_tick 5\n/option dps_tick 0\n/delay 500\n/bloodletteron\n/delay 7500\n/bloodletterloop\n"
 local function scripts()
-    local rounds = read("Scripts/bloodletterloop"); if not rounds then return end
-    rounds = rounds:gsub("\n", "\n/ch say\n", 1)
     for _, name in ipairs{"auto_login", "auto_teleport"} do
         local path = "Scripts/" .. name; local there = read(path) or ""; local others = there
-        local a = there:find("# Bloodletter damage meter", 1, true)
-        if a then                            -- our part ends with a line that starts it again; anything behind it is somebody else's
-            local _, b = there:find("\n/bloodletterloop\r?\n?", a); others = there:sub(1, a - 1) .. (b and there:sub(b + 1) or "")
+        local a, b = others:find(START, 1, true); if a then others = others:sub(1, a - 1) .. others:sub(b + 1) end
+        while true do                        -- the rounds of versions up to 0.9.2: they end with a line that starts them again
+            a = others:find("# Bloodletter damage meter", 1, true); if not a then break end
+            _, b = others:find("\n/bloodletterloop\r?\n?", a); others = others:sub(1, a - 1) .. (b and others:sub(b + 1) or "")
         end
-        if others:find("%S") then others = others:gsub("%s*$", "\r\n") else others = "" end
-        if others .. rounds ~= there then write(path, others .. rounds) end
+        others = others:gsub("%s+$", ""); if others ~= "" then others = others .. "\n" end
+        if others .. START ~= there then write(path, others .. START) end
     end
 end
-local FOLDER = "CombatLogs/"
+-- One round. dps_tick 1 lets the window read the closed log, 0 lets it check that the log is open again. The second and third
+-- "/logcombat on" do nothing, unless one before came while the window's read or its check still held the file. After every wait comes a
+-- "/logcombat", for the guard. The game counts a script as one of at most 50 until every waiting line is done, so one holds many rounds.
+local ROUND = "/logcombat off\n/option dps_tick 1\n/logcombat on\n/option dps_tick 0\n/delay 10\n/logcombat on\n/delay 30\n/logcombat on\n/delay 260\n"
+local ROUNDS = 2300
+local HEAD = "# Bloodletter damage meter: the switch of the live numbers, see basic.lua\n"
+local EMPTY = "# Bloodletter damage meter: empty while the live numbers are off\n"
+local STOP = HEAD .. "abort\n"               -- ends what an older run left waiting in its chat tab
+local GUARD = HEAD .. "/delay 1500\n/bloodletterback\n"
+local LOOP = HEAD .. ROUND:rep(ROUNDS) .. "/bloodletterloop\n"
+local function put(guard, loop, back, start)
+    local files = {logcombat = guard, bloodletterloop = loop or EMPTY, bloodletterback = back or STOP, bloodletterstart = start or STOP}
+    for name, text in pairs(files) do write("Scripts/" .. name, text) end
+    if not guard then os.remove("Scripts/logcombat") end
+    for name, text in pairs(files) do if read("Scripts/" .. name) ~= text then return false end end
+    return read("Scripts/logcombat") == guard
+end
+local function switch()                      -- the window's newest word, if there is a new one; "start" when the game was just started
+    local f = io.open("AgeOfConan.log", "rb"); if not f then put(); return end
+    local game = f:read("*l") or ""; local size = f:seek("end"); f:seek("set", math.max(0, size - 65536)); local text = f:read("*a") or ""; f:close()
+    local line, word; for a, b in text:gmatch("(%[[^\r\n]- Scaleform%.Bloodletter %- window: (%a+) %d+)") do line, word = a, b end
+    local before = read("Scripts/bloodletterstate") or ""; local same = before:find(game, 1, true) and game ~= ""
+    if same and (not line or before:find(line, 1, true)) then return end       -- the graphics were set up again for another reason
+    if not same then line, word = "", "start" end
+    write("Scripts/bloodletterstate", "# Bloodletter damage meter: what basic.lua last did\n# " .. game .. "\n# " .. line .. "\n")
+    if word == "arrived" then
+        -- Only with a guard that can be made and taken away again.
+        if not (put(GUARD) and put(nil, LOOP)) then put() end
+    elseif word == "leaving" then put(GUARD)
+    elseif word == "returned" then
+        -- A door or a respawn on the same map. The script already waits in the guard, so the rounds can go on without setting the graphics up
+        -- once more. They wait until the loading screen has faded, because a teleport before that comes without a warning. The first line
+        -- after the wait is again one that the guard of such a teleport stops.
+        if not put(nil, LOOP, HEAD .. "/delay 5500\n/logcombat on\n/option MaxChatScrollbackSize 5000\n") then put() end
+    elseif word == "refused" then put(GUARD, nil, HEAD .. "/delay 7500\n/bloodletterstart\n", HEAD .. "/option dps_tick 5\n/option dps_tick 0\n/delay 500\n/bloodletteron\n")
+    else put() end
+    return word
+end
+local FOLDER = "CombatLogs/"; local PART = FOLDER .. "in-use.txt"
 local function tidy()
-    if os.clock() > 180 then return end                       -- seconds since the game was started: never while somebody plays
     local state = FOLDER .. "last-tidied.txt"
     local now = os.date("*t")
     -- Dates are only ever built from small numbers: the game calculates with too few digits for whole time stamps.
@@ -71,6 +121,7 @@ local function tidy()
     local recent = os.date("%Y-%m-%d_%H%M", os.time{year = now.year, month = now.month, day = now.day, hour = now.hour, min = now.min - 5})
     local last = ""; local f = io.open(state, "r"); if f then last = f:read("*l") or ""; f:close() end
     f = io.open(state, "w"); if not f then return end         -- no folder CombatLogs: leave everything alone
+    os.rename(PART, FOLDER .. "CombatLog-" .. os.date("%Y-%m-%d_%H%M%S") .. "-left-over.txt")      -- only there if the game was ended in the middle of this
     f:write(day(1), "\n"); f:close()
     if last == "" then last = day(7) end
     local first = 0; while first < 30 and day(first) > last do first = first + 1 end
@@ -78,9 +129,9 @@ local function tidy()
         local date = day(back); local text = {}; local done = {}
         for h = 0, 23 do for m = 0, 59 do
             local name = string.format("CombatLog-%s_%02d%02d.txt", date, h, m)
-            local log = string.format("%s_%02d%02d", date, h, m) < recent and io.open(name, "rb")
+            local log = string.format("%s_%02d%02d", date, h, m) < recent and os.rename(name, PART) and io.open(PART, "rb")      -- a log that is open cannot be renamed
             if log then
-                local all = log:read("*a") or ""; log:close()
+                local all = log:read("*a") or ""; log:close(); os.rename(PART, name)
                 local rest, switches = all:gsub("%[%d%d:%d%d:%d%d%] Logging started\r\n", "")
                 if switches > 1 then
                     rest = rest:gsub("%[%d%d:%d%d:%d%d%] Logging finished\r\n", "")
@@ -101,5 +152,6 @@ local function tidy()
 end
 pcall(register)
 pcall(scripts)
-pcall(tidy)
+local fine, word = pcall(switch); if not fine then pcall(put) end
+if word and word ~= "returned" and word ~= "refused" then pcall(tidy) end
 return dofile(path.script_path .. "basic.lua")

@@ -1,6 +1,6 @@
 # Bloodletter
 
-A live damage meter for **Age of Conan**, in a window inside the game. It shows damage, healing, damage taken, deaths and buff uptime for you, your group and your raid.
+A live damage meter for **Age of Conan**, in a window inside the game. It shows damage, healing, damage taken, deaths, buff uptime and threat for you, your group and your raid.
 
 No overlay, no extra program, no injection. Drag the files into your game folder, log in, and it runs.
 
@@ -17,6 +17,7 @@ No overlay, no extra program, no injection. Drag the files into your game folder
 - **Details:** click a player for their abilities, then an ability for casts, hits, crits, misses, average, lowest and largest hit.
 - **Damage taken:** see which ability of which attacker hit you, and how often.
 - **Buff uptime:** how much of the fight each buff was up on each player, and who cast it.
+- **Threat (estimate):** the total threat on the creature you have targeted, and how close everybody is to pulling it.
 - **Fight history:** pick the current fight, one of up to 25 earlier ones, or overall from a list.
 - **Up to four windows:** for example damage in one and healing in another. Each keeps its own view, place and size.
 - **Export:** send the numbers to group, raid, guild or say as a link. The others do not need the addon to open it.
@@ -31,6 +32,8 @@ No overlay, no extra program, no injection. Drag the files into your game folder
 | Buff uptime | Picking a fight |
 | --- | --- |
 | ![Buff uptime of one player](screenshots/buffs.png) | ![The list of fights](screenshots/fights.png) |
+| **Threat on your target** | **Picking a view** |
+| ![Threat of five players on one creature](screenshots/threat.png) | ![The list of views behind the Mode button](screenshots/modes.png) |
 
 ![The settings panel](screenshots/settings.png)
 
@@ -46,7 +49,7 @@ Windows only asks to replace files if you had an older version of Bloodletter. I
 
 **Updating:** drag the new files in and replace the old ones.
 
-**Removing:** delete the files you copied, including `basic.lua` and the `Gui` folder in the game folder. In the `Scripts` folder, delete `auto_login` and `auto_teleport` too, which Bloodletter makes when the game starts. If your UI has its own lines in them, delete only from the first line that starts with `# Bloodletter damage meter` to the end. If `Data\Gui\Customized` has a file `Modules-before-Bloodletter.xml`, that is your custom UI's own list: delete `Modules.xml` there and give this one its name.
+**Removing:** delete the files you copied, including `basic.lua` and the `Gui` folder in the game folder. In the `Scripts` folder, delete `bloodletterstate`, `auto_login`, `auto_teleport` and, if it is there, `logcombat` too, which Bloodletter makes while the game runs. If your UI has its own lines in them, delete only from the first line that starts with `# Bloodletter damage meter` to the end. If `Data\Gui\Customized` has a file `Modules-before-Bloodletter.xml`, that is your custom UI's own list: delete `Modules.xml` there and give this one its name.
 
 ## Compatibility
 
@@ -68,15 +71,15 @@ If you or another addon have lines in the chat scripts `auto_login` or `auto_tel
 | | |
 | --- | --- |
 | **x** | Close the window. On the last one it hides the meter |
-| `/bloodletter` | Show a hidden meter, or start it again if it stopped |
-| **Mode** | Damage, healing, damage taken, deaths, buff uptime |
+| `/bloodletter` | Show a hidden meter |
+| **Mode** | A list of all views: damage, healing, damage taken, deaths, buff uptime, threat |
 | **Line under the title** | Pick a fight from a list |
 | **Exp** | Print a link in your own chat. Click it to see the numbers, then pick group, raid, guild or say |
 | **< >** | Earlier fights, current fight, overall |
 | **Clr** | Reset |
 | **Gear** | Settings, and new windows |
 | **Title, corner, wheel** | Move, resize, scroll |
-| `/stopbloodletter` | Stop it until the next login or zone change |
+| `/stopbloodletter` | Stop the live numbers until the next loading screen. Type it in the chat tab that was open when you logged in |
 
 Bar colors: slashing red, piercing pink, crushing brown, fire orange, electrical blue, holy yellow, unholy purple, poison green, frost light blue. Healing is always green.
 
@@ -85,21 +88,36 @@ Bar colors: slashing red, piercing pink, crushing brown, fire orange, electrical
 - **English client only.**
 - The game's log never says which ability missed. For spells that normally hit at once, Bloodletter shows casts that did no damage, which were likely misses. The log does not list casts of combos.
 - The log does not name classes either. Other players' classes are worked out from their abilities, so a name can stay gray at first.
+- Threat is an estimate from the combat log, because the game does not send its real numbers to players. In recorded level 80 raids it was usually within 4 percentage points of them, but one time in ten more than 18 off. Short taunts are not counted. The log only gives names, so when several creatures have the same name, the meter tells them apart by the health each one loses. The log does not say whose pet it is, so pets count for everybody of their class. Tank abilities below level 80 may be missing.
 - The log says when somebody gets a buff, but not reliably when it ends. Uptime counts each buff for as long as it normally lasts, or until the player dies. One that is removed early counts for too long.
 - Friendly guards and pets can show up too.
-- Combat logging is always on while you play, and the game writes one `CombatLog-....txt` a minute. When you start the game, Bloodletter puts the old ones together into one file a day in the `CombatLogs` folder, which you can delete whenever you like. Logs you started yourself stay where they are. They cannot be combined while you play, so a long raid leaves about 60 files an hour until the next start. The game has no limit for them: it was tested with 5,000 in the folder.
-- After login and after every loading screen, Bloodletter puts your chat tab on Say. On a loading screen the game knows no commands and sends the addon's lines (`/logcombat on` and the like) as chat, to the channel your tab is on. If you switch the tab to another channel, the next loading screen sends them there, so leave it on Say and write with `/raid`, `/group` or `/guildsay`.
+- The live numbers go on a few seconds after a loading screen. Bloodletter switches itself off and on while the loading screen is up, so the screen can stay up a second or two longer.
+- After about 20 doors or respawns on the same map, fewer in long sessions, the live numbers stop until you change maps or log in again. The title then says so. The game only allows that many scripts.
+- The display mode must be **Windowed (Fullscreen)** or **Windowed**. In plain Fullscreen the meter shows no live numbers and says so in its window.
+- Combat logging is always on while you play, and the game writes one `CombatLog-....txt` a minute. At the start of the game and at every loading screen, Bloodletter puts the old ones together into one file a day in the `CombatLogs` folder, which you can delete whenever you like. Logs you started yourself stay where they are.
+- **Update if you have a version before 0.9.3.** Those could send lines like `/logcombat on` to other players as chat during loading screens, and somebody was muted for it.
 - `/logcombat` prints nothing in chat any more, and chat history goes back about 13 minutes.
+- If your chat shows empty lines with only a time, switch off **Show timestamp** for that chat tab. Every switch of the log takes an empty line, which you cannot see otherwise.
 
 ## How it works
 
-The game can write a combat log, but its own windows cannot read that file while it is open. Two chat scripts, which the game runs by itself at login and after a zone change, close and reopen the log about three times a second. In between, the Bloodletter window reads the new lines. A small text script, `basic.lua`, runs when the game starts. It adds the meter to a custom UI's list of windows if there is one, puts the meter's part into the two chat scripts, tidies the old logs, and then loads the game's own script of that name. Bloodletter uses the game's own support for custom windows and scripts, does not change the game's program, and sends nothing anywhere unless you export.
+The game can write a combat log, but its own windows cannot read that file while it is open. A chat script, which the game starts by itself at login and after a zone change, closes and reopens the log about three times a second. In between, the Bloodletter window reads the new lines.
+
+On a loading screen the game knows no commands and would send the script's lines as chat, so the script has to end before that:
+
+1. The window sees that a loading screen begins, while the character is still there. It writes a line into the game's own log and switches the anti-aliasing setting back and forth, which makes the game set up its graphics again.
+2. The game then runs `basic.lua` again. This reads the line and creates a script file named `logcombat`. The game prefers a script file over a command of the same name, so the next `/logcombat` ends the script instead of doing anything else.
+3. After the loading screen the same happens the other way round, and the rounds start again. If any step fails, they do not start.
+
+`basic.lua` also adds the meter to a custom UI's list of windows if there is one, keeps the two chat scripts up to date, tidies the old logs, and then loads the game's own script of that name. Bloodletter uses the game's own support for custom windows and scripts, does not change the game's program, and sends nothing anywhere unless you export.
 
 The code is in [`src`](src).
 
 ## Status
 
-This is an early version. In tests, its totals matched real combat logs exactly. In the real client it also counted a simulated raid without a single wrong number or lost line. It works in the world, but it has had little play time in large raids so far, so please report anything odd in the [issues](https://github.com/Dwordis/Bloodletter/issues) or on Discord.
+This is an early version. In tests, its totals matched real combat logs exactly. In the real client it counted a simulated raid of 4,800 log lines without a single wrong number, and the game kept running at 60 frames a second. With the computer busy with other work at the same time, it missed 0.6 percent of the damage.
+
+The switch for loading screens is new in 0.9.3. In the world it has only been tested on a private test server so far, with logins, doors and fights. Respawns and trips to another map were only tested with played loading screens. Please report anything odd in the [issues](https://github.com/Dwordis/Bloodletter/issues) or on Discord.
 
 ## Author
 
