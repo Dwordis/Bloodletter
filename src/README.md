@@ -14,3 +14,4 @@ The game's art and ability list belong to Funcom and are not in this repository,
 - `data/icons/1010008_<id>.png`: the ability icons
 - `data/class_symbols/class_<name>.tga`: the class symbols of the character creation screen
 - `data/abilities.json`: `{"icon": {"<ability>": <icon id>}, "cls": {"<ability>": [<class numbers>]}}`
+- `data/buffs.json`: `{"<buff>": <seconds it lasts, 0 when it is over at once>}`

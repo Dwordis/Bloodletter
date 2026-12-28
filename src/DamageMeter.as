@@ -1,7 +1,7 @@
 // In-game damage meter for Age of Conan. Its numbers are the client's own combat log (/logcombat on).
 //
 // A Flash window cannot open the log while the client is writing it. So the chat script (Scripts/bloodletter) closes the log,
-// changes the setting "dps_tick" and opens the log again, about 2.5 times a second. The client runs those three commands
+// changes the setting "dps_tick" and opens the log again, about three times a second. The client runs those three commands
 // without anything in between and tells this window about the setting at once: tick() asks for the file and waits the few
 // milliseconds until the client's file thread has read it. No combat message can arrive in that time, so nothing is lost.
 
@@ -9,10 +9,11 @@ var LOG_DIR = "../../../../";    // from Data/Gui/Default/Flash to the game fold
 var IDLE = 8;                    // seconds without damage that end a fight
 var KEEP = 25;                   // finished fights kept
 var MOST = 4; var MINW = 240; var MINH = 74; var BAR = 20; var LIST = 37;
-var GAPS = [400, 800, 1200, 2000, 4000]; var GAPTEXT = ["0.4 s", "0.8 s", "1.2 s", "2 s", "4 s"];
+var FASTEST = 3; var SLOWEST = 40;                     // tenths of a second between two updates. The script's rounds take 0.3 s
 var MODES = [
     {id: "dmg", title: "Damage Done", rate: true}, {id: "heal", title: "Healing Done", rate: true},
-    {id: "taken", title: "Damage Taken", rate: true}, {id: "deaths", title: "Deaths", rate: false}];
+    {id: "taken", title: "Damage Taken", rate: true}, {id: "deaths", title: "Deaths", rate: false},
+    {id: "buffs", title: "Buff Uptime", rate: false}];
 // Barbarian, Guardian, Conqueror, Priest of Mitra, Tempest of Set, Bear Shaman, Dark Templar, Assassin, Ranger, Necromancer,
 // Herald of Xotli, Demonologist: the order of the class symbols and of the numbers in DamageMeter.txt
 var COLORS = [0xA71827, 0x5A97BC, 0xEC4F90, 0x9E660F, 0x58D0E9, 0x7DD950, 0x5D51D9, 0x8E1A95, 0x7F9E24, 0x23685E, 0xFE9EAC, 0xA47CFB];
@@ -23,7 +24,7 @@ var HEALING = 0x2FA04E;
 var ART = ART;                   // size of the pictures inside this file, filled in by build.py
 var NAME = "Bloodletter"; var AUTHOR = "by Dwordis on GitHub, Discord: @gangsta_2000";
 var root = this; var wins = []; var spare = []; var made = 0; var front = undefined; var panel = undefined; var panelClip = undefined;
-var DEFAULTS = {name: "", poll: 0, bar: 17, font: 11, back: 80, head: 100};      // back, head: opacity of the background and the title bar in %
+var DEFAULTS = {name: "", poll: 3, bar: 17, font: 11, back: 80, head: 100};      // back, head: opacity of the background and the title bar in %
 var opt = {}; reset();
 
 function reset() { for (var k in DEFAULTS) { opt[k] = DEFAULTS[k]; } }
@@ -45,12 +46,12 @@ var dayBase = 0; var lastClock = 0;
 
 function newFight() { return {first: 0, last: 0, secs: 0, name: "", foes: {}, best: 0, who: {}}; }
 function resetData() {
-    fights = []; overall = newFight(); fight = null;
+    fights = []; overall = newFight(); fight = null;            // auras stay: buffs are still up
     for (var i = 0; i < wins.length; i++) { wins[i].sel = 0; home(wins[i]); }
 }
 function person(f, name) {
     var p = f.who[name];
-    if (p == undefined) { p = {name: name, dmg: 0, heal: 0, taken: 0, deaths: 0, misses: 0, casts: {}, open: {}, landed: {}, ab: {dmg: {}, heal: {}, taken: {}, deaths: {}}}; f.who[name] = p; }
+    if (p == undefined) { p = {name: name, dmg: 0, heal: 0, taken: 0, deaths: 0, misses: 0, casts: {}, open: {}, landed: {}, ab: {dmg: {}, heal: {}, taken: {}, deaths: {}}, buffs: {}}; f.who[name] = p; }
     return p;
 }
 function add(f, name, kind, ability, amount, crit, from, type) { // from: who did it, for damage taken
@@ -80,8 +81,84 @@ function learn(a, b, same) {     // sides spread from You: who heals a friend is
     if (side[a] != undefined && side[b] == undefined) { side[b] = same ? side[a] : 3 - side[a]; }
     else if (side[b] != undefined && side[a] == undefined) { side[a] = same ? side[b] : 3 - side[b]; }
 }
+// Buffs. The log says when somebody gets one, but not reliably when it ends, so it counts as up for as long as it normally lasts
+// (DamageMeter.txt has the seconds), or until the player dies. In your own logs the recorded ends agree with that.
+var auras = {};                  // name -> {buff: when it runs out}
+var spans = {};
+function lasts(name) {           // seconds, 0 for something that is over at once, -1 when it is not known
+    var d = spans[name]; if (d != undefined) { return d; }
+    if (table == undefined) { return -1; }
+    var s = find("b", name); if (s == "") { s = find("b", base(name)); }
+    d = s == "" ? -1 : Number(s); spans[name] = d; return d;
+}
+function keepUp(f, who, name, from, until) {
+    var p = person(f, who); var b = p.buffs[name];
+    if (b == undefined) { b = {n: 0, up: 0, from: from, until: from, by: undefined}; p.buffs[name] = b; }
+    if (from <= b.until) { b.until = Math.max(b.until, until); } else { b.up += b.until - b.from; b.from = from; b.until = until; }
+    return b;
+}
+function buff(who, name, by, now) {
+    var at = name.lastIndexOf(" ("); if (at > 0 && madeOf(name.substring(at + 2, name.length - 1), 48, 57)) { name = name.substring(0, at); }      // "Sadism (10)": ten stacks
+    var d = lasts(name); if (d == 0) { return; }
+    if (d < 0) { d = 0; } else { if (auras[who] == undefined) { auras[who] = {}; } auras[who][name] = now + d; }
+    if (fight == null || now - fight.last > IDLE) { return; }
+    var b = keepUp(fight, who, name, now, now + d); b.n += 1;
+    if (by != undefined) { if (b.by == undefined) { b.by = {}; } b.by[by] = b.by[by] == undefined ? 1 : b.by[by] + 1; }
+}
+function carry(now) {            // what was already up when a fight begins
+    for (var who in auras) { for (var k in auras[who]) { if (auras[who][k] > now) { keepUp(fight, who, k, now, auras[who][k]); } } }
+}
+function drop(who, now) {        // the dead lose their buffs
+    auras[who] = undefined; if (fight == null || fight.who[who] == undefined) { return; }
+    var set = fight.who[who].buffs; for (var k in set) { if (set[k].until > now) { set[k].until = Math.max(now, set[k].from); } }
+}
+function gather(out, f, who) {   // adds a fight's buffs of one player: {n, up, by}
+    var p = f.who[who]; if (p == undefined) { return; }
+    for (var k in p.buffs) {
+        var b = p.buffs[k]; var o = out[k]; if (o == undefined) { o = {n: 0, up: 0, by: {}}; out[k] = o; }
+        o.n += b.n; o.up += f == overall ? b.up : Math.min(seconds(f), b.up + Math.max(0, Math.min(b.until, f.last + 1) - b.from));
+        for (var j in b.by) { o.by[j] = o.by[j] == undefined ? b.by[j] : o.by[j] + b.by[j]; }
+    }
+}
+function buffsOf(f, who) { var out = {}; gather(out, f, who); if (f == overall && fight != null) { gather(out, fight, who); } return out; }
+function buffRows(w, f) {
+    var out = []; var secs = seconds(f); var b; var set; var i;
+    if (w.detail == null) {      // every friend, with the number of different buffs
+        var all = {}; for (var a in f.who) { all[a] = true; } if (f == overall && fight != null) { for (var c in fight.who) { all[c] = true; } }
+        for (var n in all) {
+            i = 0; if (side[n] == 1) { set = buffsOf(f, n); for (var j in set) { i += 1; } }
+            if (i > 0) { out.push({name: n, text: named(n), value: i, right: i + (i == 1 ? " buff" : " buffs"), color: hue(n), cls: klass[n] == undefined ? -1 : klass[n], icon: -1}); }
+        }
+    } else {
+        set = buffsOf(f, w.detail);
+        if (w.ability != null) { b = set[w.ability]; return {rows: b == undefined ? out : buffNumbers(w, b, secs), total: 0, most: 100}; }
+        for (var k in set) {
+            b = set[k]; i = Math.min(100, Math.round(b.up * 100 / secs));
+            out.push({name: k, text: k, value: lasts(k) < 0 ? 0 : i, right: lasts(k) < 0 ? b.n + "x" : i + "%" + (b.n > 0 ? " (" + b.n + "x)" : ""), color: hue(w.detail), cls: -2, icon: iconOf(k)});
+        }
+    }
+    out.sort(byValue); for (i = 0; i < out.length; i++) { out[i].text = (i + 1) + ". " + out[i].text; }
+    return {rows: out, total: 0, most: w.detail == null ? 1 : 100};
+}
+function buffNumbers(w, b, secs) {
+    var out = []; var d = lasts(w.ability); var pct = Math.min(100, Math.round(b.up * 100 / secs)); var from = [];
+    var line = function(text, right, value) { out.push({name: "", text: text, right: right, value: value, color: hue(w.detail), cls: -2, icon: out.length == 0 ? iconOf(w.ability) : -1}); };
+    if (d < 0) { line("Uptime", "not known", 0); } else { line("Uptime", pct + "%", pct); line("Time up", time(Math.round(Math.min(b.up, secs))) + " of " + time(secs), 0); }
+    line("Times gained", b.n == 0 ? "before the fight" : "" + b.n, 0);
+    line("Normally lasts", d < 0 ? "not known" : d < 120 ? d + " s" : Math.round(d / 60) + " min", 0);
+    for (var k in b.by) { from.push({name: k, value: b.by[k]}); }
+    from.sort(byValue); for (var i = 0; i < from.length && i < 6; i++) { line("From " + named(from[i].name), from[i].value + "x", 0); }
+    return out;
+}
 function endFight() {
     if (fight == null) { return; }
+    for (var n in fight.who) {
+        var done = {}; gather(done, fight, n); var q = person(overall, n).buffs;
+        for (var k in done) {
+            var o = q[k]; if (o == undefined) { o = {n: 0, up: 0, by: {}}; q[k] = o; }
+            o.n += done[k].n; o.up += done[k].up; for (var j in done[k].by) { o.by[j] = o.by[j] == undefined ? done[k].by[j] : o.by[j] + done[k].by[j]; }
+        }
+    }
     overall.secs += fight.last - fight.first + 1;
     fights.push(fight); fight = null;
     if (fights.length > KEEP) { fights.shift(); }
@@ -98,7 +175,16 @@ function clock(line) {
 function event(line) {           // deaths, casts and misses. The log never says which ability missed
     var n = line.length; while (n > 11 && line.charCodeAt(n - 1) < 33) { n--; }
     var text = line.substring(11, n); n -= 11; var end = text.substring(n - 6, n); var who = ""; var what = undefined;
-    if (end == " died.") { if (fight != null) { both(text.substring(0, n - 6), "deaths", "Deaths", 1, false); } return; }
+    if (end == " died.") { who = text.substring(0, n - 6); drop(who, clock(line)); if (fight != null) { both(who, "deaths", "Deaths", 1, false); } return; }
+    if (text.substring(0, 9) == "You gain ") { if (text.charCodeAt(9) > 57 || text.charCodeAt(9) < 48) { buff("You", text.substring(9, n), undefined, clock(line)); } return; }
+    var to = text.indexOf(" with ");
+    if (to > 0) {                // "Anna affects Bert with Precision"; harmful effects say "afflicts"
+        var by = text.indexOf(" affects "); var skip = 9; if (by < 0) { by = text.indexOf(" affect "); skip = 8; }
+        if (by > 0 && by < to) {
+            who = text.substring(by + skip, to); if (who == "you" || who == "yourself") { who = "You"; }
+            buff(who, text.substring(to + 6, n), text.substring(0, by), clock(line)); return;
+        }
+    }
     var at = text.indexOf(" casts ");
     if (at > 0) { who = text.substring(0, at); what = text.substring(at + 7, n); }
     else if (text.substring(0, 22) == "You successfully cast ") {
@@ -154,7 +240,7 @@ function parseLine(line) {
     if (fight == null) {
         fight = newFight(); fight.first = now;
         for (i = 0; i < early.length; i++) { if (now - early[i].at <= 5) { count(fight, early[i].who, early[i].what, early[i].at); } }
-        early = [];
+        early = []; carry(now);
     }
     fight.last = now; struck = true;
     both(src, "dmg", ability, amount, crit, undefined, type);
@@ -253,9 +339,13 @@ function logNow() {
     var d = new Date();
     return "CombatLog-" + d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + "_" + two(d.getHours()) + two(d.getMinutes()) + ".txt";
 }
-function due(now) { return now - askedAt >= (now - hitAt < 10000 ? GAPS[opt.poll] : Math.max(GAPS[opt.poll], 1200)) - 200; }
+// A read is only possible in one of the script's rounds, so the nearest one is taken and the difference is made up for by the next
+// reads: 0.4 s is 0.3, 0.6 and 0.3 s. Only differences of times are ever calculated, because the client's numbers are too short for more.
+var lag = 0;
+function gap(now) { return now - hitAt < 10000 ? opt.poll * 100 : Math.max(opt.poll * 100, 1200); }
+function due(now) { var g = gap(now); return g <= 300 || now - askedAt + lag >= g - 150; }
 function tick() {                // the log is closed until this returns
-    if (Number(script.GetValue()) == 0) { check(); return; }
+    var v = Number(script.GetValue()); if (v == 0) { check(); return; } if (v == 2) { showAll(); return; }
     var now = ms(); beat = now; rounds += 1;
     if (opened != "") {
         if (files.length == 0 || files[files.length - 1].name != opened) { files.push({name: opened, pos: 0, tries: 0}); if (files.length > 60) { files.shift(); } }
@@ -282,6 +372,7 @@ function letGo(wait) {           // from the next change of the clock on, which 
 function ask(live, now) {
     var lv = new LoadVars(); lv.file = files[0]; lv.live = live; lv.at = now;
     lv.last = !live || logNow() != files[0].name;      // nothing will be added to this file
+    if (live) { lag = Math.max(-300, Math.min(300, lag + (now - askedAt) - gap(now))); }
     asking = lv; askedAt = now; askedFrame = frames;
     lv.onData = function(src) { if (this == asking) { asking = undefined; answer(this, src); } };
     lv.load(LOG_DIR + files[0].name);
@@ -323,7 +414,7 @@ function hook() {                // the signal belongs to the client's own windo
 // ---------------------------------------------------------------- what a window lists
 // mode, sel: 0 current, 1.. fights counted back, -1 overall.   first: first row shown
 // detail: the player whose abilities are listed.   ability: the key of the ability whose numbers are listed
-function home(w) { w.detail = null; w.ability = null; w.first = 0; }
+function home(w) { w.detail = null; w.ability = null; w.pick = false; w.first = 0; }
 function back(w) { if (w.ability != null) { w.ability = null; } else { w.detail = null; } w.first = 0; show(w); }
 function named(name) { return name != "You" ? name : (opt.name != "" ? opt.name : (me.name != "" ? me.name : name)); }
 function shown(w) {
@@ -348,9 +439,10 @@ var SPACE = "&nbsp;";
 function swap(text, a, b) { return text.split(a).join(b); }
 function plain(text) { return swap(swap(swap(swap(text, "\"", ""), "'", "`"), "<", ""), ">", ""); }
 function share(w) {
+    if (w.pick) { w.pick = false; show(w); }
     var f = shown(w); var got = listing(w, f); var rows = got.rows; var i; var m = MODES[w.mode]; var a;
     if (rows.length == 0) { return; }
-    var title = (w.detail != null ? named(w.detail) + ": " : "") + (w.ability != null ? rows.title : m.title) + ", " + (w.sel == -1 ? "overall" : (f.name != "" ? f.name : "last fight")) + ", " + time(seconds(f));
+    var title = (w.detail != null ? named(w.detail) + ": " : "") + (w.ability != null ? w.ability : m.title) + ", " + (w.sel == -1 ? "overall" : (f.name != "" ? f.name : "last fight")) + ", " + time(seconds(f));
     title = plain(title); var page = "<font color=#ffcc00>" + title + "</font><br>"; var words = " " + swap(title, " ", SPACE);
     for (i = 0; i < rows.length && i < SHARED; i++) {
         a = rows[i]; a = plain(a.text + (a.cls >= 0 ? " [" + TAGS[a.cls] + "]" : "") + (w.ability != null ? ": " : "  ") + a.right);
@@ -368,7 +460,28 @@ function short(n) {
 function time(s) { return Math.floor(s / 60) + ":" + two(s % 60); }
 function hue(name) { return klass[name] == undefined ? NOCLASS : COLORS[klass[name]]; }
 function byValue(a, b) { return a.value != b.value ? b.value - a.value : (a.name < b.name ? -1 : 1); }
+function choose(w) { w.pick = !w.pick; w.first = 0; show(w); }
+function amount(f, id) {         // what all friends did in a fight
+    var sum = 0; for (var n in f.who) { if (side[n] == 1) { sum += f.who[n][id]; } }
+    return sum;
+}
+function choices(w) {            // the list of fights; name is the value of w.sel that shows the fight
+    var out = []; var id = MODES[w.mode].id; var i; var f; var sum;
+    var line = function(sel, text, f, bar) {
+        sum = id == "buffs" ? 0 : amount(f, id);
+        out.push({name: sel, text: (w.sel == sel ? "> " : "") + text, right: time(seconds(f)) + (id == "buffs" ? "" : "  " + short(sum)), value: bar ? sum : 0, color: w.sel == sel ? 0x9A7A2A : 0x5A5240, cls: -2, icon: -1});
+    };
+    line(-1, "Overall", overall, false);
+    if (fight != null) { line(0, "Current" + (fight.name != "" ? ": " + fight.name : ""), fight, true); }
+    else if (fights.length > 0) { line(0, "Newest, and every new one", fights[fights.length - 1], false); }
+    for (i = fights.length - 1; i >= 0; i--) {
+        f = fights[i]; var m = Math.floor(f.first / 60); line(fights.length - i, two(Math.floor(m / 60) % 24) + ":" + two(m % 60) + "  " + (f.name != "" ? f.name : "Fight"), f, true);
+    }
+    return {rows: out, total: 0};
+}
 function listing(w, f) {         // rows: {name: what a click opens, text, right, value: length of the bar, color, cls, icon}
+    if (w.pick) { return choices(w); }
+    if (MODES[w.mode].id == "buffs") { return buffRows(w, f); }
     var out = []; var m = MODES[w.mode]; var id = m.id; var secs = seconds(f); var i; var total = 0; var p = f.who[w.detail]; var a;
     if (w.ability != null) { a = p == undefined ? undefined : p.ab[id][w.ability]; return a == undefined ? {rows: out, total: 0} : {rows: numbers(w, p, a), total: a.sum}; }
     if (w.detail != null) {
@@ -488,7 +601,8 @@ function makeRow(w, i) {
     var dark = [new flash.filters.DropShadowFilter(1, 45, 0, 100, 2, 2, 5, 1, false, false, false)]; r.a.filters = dark; r.b.filters = dark;
     r.onPress = function() {
         var t = this.win; raise(t);
-        if (t.detail == null) { t.detail = this.who; } else if (t.ability == null && MODES[t.mode].id != "deaths") { t.ability = this.who; } else { back(t); return; }
+        if (t.pick) { var d = t.detail; home(t); t.sel = this.who; if (shown(t).who[d] != undefined) { t.detail = d; } }
+        else if (t.detail == null) { t.detail = this.who; } else if (t.ability == null && MODES[t.mode].id != "deaths") { t.ability = this.who; } else { back(t); return; }
         t.first = 0; show(t);
     };
     r.onRollOver = function() { this.bar._alpha = 70; };
@@ -515,7 +629,7 @@ function picture(r, e) {         // a class symbol on the class color, or the ab
 function fits(w) { return Math.max(0, Math.floor((w.high - LIST) / (opt.bar + 1))); }
 function draw() { dirty = false; for (var i = 0; i < wins.length; i++) { show(wins[i]); } }
 function show(w) {
-    var f = shown(w); var got = listing(w, f); var list = got.rows; var m = MODES[w.mode]; var total = got.total; var room = fits(w); var most = 1; var i;
+    var f = shown(w); var got = listing(w, f); var list = got.rows; var m = MODES[w.mode]; var total = got.total; var room = fits(w); var most = got.most == undefined ? 1 : got.most; var i;
     for (i = 0; i < list.length; i++) { most = Math.max(most, list[i].value); }
     w.first = Math.max(0, Math.min(w.first, list.length - room));
     for (var j = 0; j < room || j < w.rows.length; j++) {
@@ -528,12 +642,12 @@ function show(w) {
         r.b.text = e.right; r.b._width = r.wide - 3;
         r.a.text = e.text; r.a._width = Math.max(30, r.wide - opt.bar - r.b.textWidth - 12);
     }
-    w.title.text = w.ability != null ? "< " + w.ability : (w.detail != null ? "< " + named(w.detail) + ": " + m.title : m.title);
+    w.title.text = w.pick ? "< Pick a fight" : w.ability != null ? "< " + w.ability : (w.detail != null ? "< " + named(w.detail) + ": " + m.title : m.title);
     var where = w.sel == -1 ? "Overall" : (w.sel == 0 ? "Current" : "Fight -" + w.sel);
     if (w.ability != null) { where = named(w.detail) + ": " + m.title; } else if (w.sel != -1 && f.name != "") { where += ": " + f.name; }
     if (good != 0 && ms() - beat > 10000) { where = "Stopped: type /bloodletter"; }
-    w.sum.text = list.length == 0 ? "" : time(seconds(f)) + "  " + short(total) + (m.rate ? "  " + short(total / seconds(f)) + "/s" : "");
-    w.where.text = where; w.where._width = Math.max(40, w.wide - w.sum.textWidth - 20);
+    w.sum.text = list.length == 0 || w.pick ? "" : m.id == "buffs" ? time(seconds(f)) : time(seconds(f)) + "  " + short(total) + (m.rate ? "  " + short(total / seconds(f)) + "/s" : "");
+    w.where.text = where; w.where._width = Math.max(40, w.wide - w.sum.textWidth - 30);
     w.msg.text = list.length == 0 ? hint() : "";
 }
 
@@ -564,15 +678,21 @@ function makeWindow() {
     made += 1;
     var w = root.createEmptyMovieClip("win" + made, 100 + made); w.rows = []; w.wide = 300; w.high = 200; w.mode = 0; w.sel = 0; home(w);
     w.createEmptyMovieClip("bg", 1); w.bg.onPress = function() { raise(w); }; w.bg.useHandCursor = false;
-    w.createEmptyMovieClip("head", 2); w.createEmptyMovieClip("info", 3); w.info._y = BAR;
+    w.createEmptyMovieClip("head", 2); w.createEmptyMovieClip("info", 3); w.info._y = BAR; w.info.win = w;
+    w.info.onPress = function() { raise(this.win); choose(this.win); };             // the line under the title opens the list of fights
+    w.info.onRollOver = function() { this.win.arrow._alpha = 50; };
+    w.info.onRollOut = function() { this.win.arrow._alpha = 100; };
+    w.info.onReleaseOutside = w.info.onRollOut;
+    var arrow = w.createEmptyMovieClip("arrow", 5); arrow._x = 5; arrow._y = BAR + 5;
+    arrow.beginFill(0xD8C89A, 100); arrow.moveTo(0, 0); arrow.lineTo(8, 0); arrow.lineTo(4, 5); arrow.lineTo(0, 0); arrow.endFill();
     w.createEmptyMovieClip("list", 4); w.list._y = LIST;
-    label(w, "title", 4, 1, 100, 20, 11, 0xF0D890, "left", ""); label(w, "where", 4, 19, 100, 18, 10, 0xA8A090, "left", ""); label(w, "sum", 2, 19, 100, 18, 10, 0xD8D0C0, "right", "");
+    label(w, "title", 4, 1, 100, 20, 11, 0xF0D890, "left", ""); label(w, "where", 14, 19, 100, 18, 10, 0xA8A090, "left", ""); label(w, "sum", 2, 19, 100, 18, 10, 0xD8D0C0, "right", "");
     var msg = label(w, "msg", 10, LIST + 2, 100, 40, 11, 0xD8C89A, "center", ""); msg.multiline = true; msg.wordWrap = true;
     var hit = w.createEmptyMovieClip("hit", w.getNextHighestDepth()); hit.win = w;
     hit.onPress = function() { raise(this.win); this.sx = this.win._x; this.sy = this.win._y; this.win.startDrag(false); };
     hit.onRelease = function() {
         var t = this.win; t.stopDrag(); keepInside(t);
-        if (Math.abs(t._x - this.sx) + Math.abs(t._y - this.sy) < 3 && t.detail != null) { back(t); }
+        if (Math.abs(t._x - this.sx) + Math.abs(t._y - this.sy) < 3) { if (t.pick) { choose(t); } else if (t.detail != null) { back(t); } }
     };
     hit.onReleaseOutside = hit.onRelease;
     button(w, "bMode", 0, 2, 36, 16, "Mode", function(t) { t.mode = (t.mode + 1) % MODES.length; t.ability = null; t.first = 0; show(t); });
@@ -581,7 +701,7 @@ function makeWindow() {
     button(w, "bNext", 0, 2, 16, 16, ">", function(t) { turn(t, -1); });
     button(w, "bClear", 0, 2, 24, 16, "Clr", function(t) { resetData(); draw(); });
     gear(button(w, "bSet", 0, 2, 16, 16, "", function(t) { if (panel == undefined) { settings(t); } else { closeSettings(); } }), 8, 8, 6);
-    button(w, "bClose", 0, 2, 16, 16, "x", function(t) { if (wins.length > 1) { dropWindow(t); } else { com.GameInterface.DistributedValueBase.SetDValue("dps_window", true); } });
+    button(w, "bClose", 0, 2, 16, 16, "x", function(t) { if (wins.length > 1) { dropWindow(t); } else { hideAll(); } });
     var grip = w.createEmptyMovieClip("grip", w.getNextHighestDepth()); box(grip, 10, 10, 0x8A8068, 80); grip.win = w;
     grip.onPress = function() {
         raise(this.win); this.onMouseMove = function() { size(this.win, this.win._xmouse + 5, this.win._ymouse + 5); };
@@ -624,7 +744,7 @@ function setter(p, y, text, name, act) {
 }
 function values() {
     if (panel == undefined) { return; }
-    panel.poll.text = GAPTEXT[opt.poll]; panel.bar.text = "" + opt.bar; panel.font.text = "" + opt.font;
+    panel.poll.text = Math.floor(opt.poll / 10) + "." + (opt.poll % 10) + " s"; panel.bar.text = "" + opt.bar; panel.font.text = "" + opt.font;
     panel.back.text = opt.back + "%"; panel.head.text = opt.head + "%";
     panel.windows.text = wins.length + " of " + MOST + " windows"; panel.bNew._alpha = wins.length < MOST ? 100 : 40;
 }
@@ -649,44 +769,62 @@ function makePanel() {
     f.type = "input"; f.selectable = true; f.maxChars = 20;
     f.background = true; f.backgroundColor = 0x2A2620; f.border = true; f.borderColor = 0x6A6250;
     f.onChanged = function() { var t = panel.name.text; opt.name = t == me.name ? "" : t; changed = true; };      // empty: the character's own name
-    setter(p, 54, "Update every", "poll", function(by) { opt.poll = between(opt.poll + by, 0, GAPS.length - 1); });
+    setter(p, 54, "Update every", "poll", function(by) { opt.poll = between(opt.poll + by, FASTEST, SLOWEST); });
     setter(p, 78, "Bar height", "bar", function(by) { opt.bar = between(opt.bar + by, 12, 30); opt.font = Math.min(opt.font, opt.bar - 2); });
     setter(p, 102, "Font size", "font", function(by) { opt.font = between(opt.font + by, 8, 18); opt.bar = Math.max(opt.bar, opt.font + 2); });
-    setter(p, 126, "Background opacity", "back", function(by) { opt.back = between(opt.back + by * 10, 0, 100); });
-    setter(p, 150, "Title bar opacity", "head", function(by) { opt.head = between(opt.head + by * 10, 0, 100); });
+    setter(p, 126, "Background", "back", function(by) { opt.back = between(opt.back + by * 10, 0, 100); });
+    setter(p, 150, "Title bar", "head", function(by) { opt.head = between(opt.head + by * 10, 0, 100); });
     label(p, "windows", 10, 176, 110, 18, 11, 0xA8A090, "left", "");
     button(p, "bNew", 126, 175, 88, 18, "New window", function(t) { another(); });
+    button(p, "bCredits", 10, 199, 88, 18, "Credits", function(t) { credits(); });
     button(p, "bDefaults", 126, 199, 88, 18, "Defaults", function(t) { defaults(); });
-    label(p, "author", 0, 224, 224, 16, 9, 0x8A8270, "center", AUTHOR);
+    label(p, "author", 0, 224, 224, 16, 8, 0x8A8270, "center", AUTHOR);
+}
+// Ctrl+Alt+D and the client's own setting for this window are for staff only, so the window hides itself, and the script bloodletter
+// shows it again by setting dps_tick to 2. It goes on counting while it is hidden.
+var hidden = false;
+function hideAll() {
+    hidden = true; if (panel != undefined) { closeSettings(); }
+    for (var i = 0; i < wins.length; i++) { wins[i]._visible = false; }
+    com.GameInterface.UtilsBase.PrintChatText(NAME + " is hidden and still counting. Type /bloodletter to show it.");
+}
+function showAll() {
+    hidden = false;
+    for (var i = 0; i < wins.length; i++) { wins[i]._visible = true; keepInside(wins[i]); }
+    draw();
 }
 function closeSettings() { Selection.setFocus(null); panel._visible = false; panel = undefined; }
 
 // ---------------------------------------------------------------- the welcome, once per character's saved settings
-var greeted = false; var greeting = undefined; var page = 0;
+var greeted = false; var greeting = undefined; var greetingClip = undefined; var page = 0;
 var PAGES = [
     {title: "Welcome to " + NAME, text: "A live damage meter for you, your group and your raid.\n\nIt starts by itself when you log in. There is nothing to run and nothing to press."},
-    {title: "Reading it", text: "Click a name to see that player's abilities, then an ability for its hits, crits and misses.\n\nMode switches between damage, healing, damage taken and deaths. < and > go through your fights."},
-    {title: "Making it yours", text: "The gear changes size, font, opacity and refresh rate, and opens more windows.\n\nExp puts the numbers in a chat link you can share. Ctrl+Alt+D hides and shows the meter."}];
+    {title: "Reading it", text: "Click a name to see that player's abilities, then an ability for its hits, crits and misses.\n\nMode switches between damage, healing, damage taken, deaths and buff uptime. Click the line under the title to pick a fight."},
+    {title: "Making it yours", text: "The gear changes size, font, opacity and refresh rate, and opens more windows.\n\nExp puts the numbers in a chat link you can share. The x hides the meter, and typing /bloodletter brings it back."},
+    {title: "Credits", text: NAME + " by Dwordis on GitHub\nDiscord: @gangsta_2000\n\nCheck out Project Faolan!\nAn Age of Conan Emulator", link: "https://discord.gg/wTaDrHHy7e"}];
 function welcome() {
-    var v = screen(); var p = root.createEmptyMovieClip("welcomePanel", 9100); greeting = p; page = 0;
-    p.createEmptyMovieClip("bg", 1); box(p.bg, 340, 196, 0x6A2018, 100); p.bg.onPress = function() { }; p.bg.useHandCursor = false;
-    p.createEmptyMovieClip("inner", 2); box(p.inner, 338, 194, 0x14120F, 100); p.inner._x = 1; p.inner._y = 1;
+    if (greetingClip != undefined) { greeting = greetingClip; greeting._visible = true; turnPage(0); return; }
+    var v = screen(); var p = root.createEmptyMovieClip("welcomePanel", 9100); greeting = p; greetingClip = p; page = 0;
+    p.createEmptyMovieClip("bg", 1); box(p.bg, 340, 222, 0x6A2018, 100); p.bg.onPress = function() { }; p.bg.useHandCursor = false;
+    p.createEmptyMovieClip("inner", 2); box(p.inner, 338, 220, 0x14120F, 100); p.inner._x = 1; p.inner._y = 1;
     p.createEmptyMovieClip("hit", 3); box(p.hit, 338, 28, 0x2A2620, 100); p.hit._x = 1; p.hit._y = 1;
     p.hit.onPress = function() { greeting.startDrag(false); };
     p.hit.onRelease = function() { greeting.stopDrag(); keepInside(greeting); };
     p.hit.onReleaseOutside = p.hit.onRelease;
     label(p, "title", 10, 4, 320, 22, 14, 0xF0D890, "left", "");
-    var f = label(p, "body", 10, 36, 320, 102, 12, 0xE6DFD0, "left", ""); f.multiline = true; f.wordWrap = true;
-    button(p, "bSkip", 10, 144, 70, 20, "Skip", function(t) { goodbye(); });
-    label(p, "count", 130, 145, 80, 18, 11, 0xA8A090, "center", "");
-    button(p, "bNext", 260, 144, 70, 20, "Next", function(t) { if (page + 1 < PAGES.length) { turnPage(page + 1); } else { goodbye(); } });
-    label(p, "author", 10, 173, 320, 16, 10, 0x8A8270, "center", AUTHOR);
-    p._x = Math.round(v.x + (v.width - 340) / 2); p._y = Math.round(v.y + (v.height - 196) / 3); turnPage(0);
+    var f = label(p, "body", 10, 36, 320, 128, 12, 0xE6DFD0, "left", ""); f.multiline = true; f.wordWrap = true;
+    f = label(p, "link", 10, 104, 320, 20, 12, 0x7FB2E8, "left", ""); f.selectable = true;
+    button(p, "bSkip", 10, 170, 70, 20, "Skip", function(t) { goodbye(); });
+    label(p, "count", 130, 171, 80, 18, 11, 0xA8A090, "center", "");
+    button(p, "bNext", 260, 170, 70, 20, "Next", function(t) { if (page + 1 < PAGES.length) { turnPage(page + 1); } else { goodbye(); } });
+    label(p, "author", 10, 199, 320, 16, 10, 0x8A8270, "center", AUTHOR);
+    p._x = Math.round(v.x + (v.width - 340) / 2); p._y = Math.round(v.y + (v.height - 222) / 3); turnPage(0);
 }
 function turnPage(n) {
-    var p = greeting; page = n; p.title.text = PAGES[n].title; p.body.text = PAGES[n].text; p.count.text = (n + 1) + " / " + PAGES.length;
+    var p = greeting; page = n; p.title.text = PAGES[n].title; p.body.text = PAGES[n].text; p.count.text = (n + 1) + " / " + PAGES.length; p.link.text = PAGES[n].link == undefined ? "" : PAGES[n].link; p.link._visible = p.link.text != ""; p.author._visible = !p.link._visible; p.link._y = p.body._y + p.body.textHeight + 6;      // below the text, however the client wraps it
     p.bSkip._visible = n + 1 < PAGES.length; p.bNext.t.text = n + 1 < PAGES.length ? "Next" : "Done";
 }
+function credits() { welcome(); turnPage(PAGES.length - 1); greeting.count.text = ""; }
 function goodbye() { greeted = true; greeting.stopDrag(); greeting._visible = false; greeting = undefined; }       // hidden, never removed: removing a clip from its own button crashes the client
 
 // ---------------------------------------------------------------- the client's side
@@ -694,7 +832,8 @@ function OnModuleActivated(config) {
     var i; var k; var n; var w;
     if (config != undefined) {
         if (Number(config.FindEntry("DmHello", 0)) == 1) { greeted = true; }
-        n = config.FindEntry("DmName", opt.name); opt.name = n == undefined ? "" : "" + n; opt.poll = between(Number(config.FindEntry("DmRate", opt.poll)), 0, GAPS.length - 1);
+        hidden = Number(config.FindEntry("DmHide", 0)) == 1;
+        n = config.FindEntry("DmName", opt.name); opt.name = n == undefined ? "" : "" + n; opt.poll = between(Number(config.FindEntry("DmEvery", [3, 8, 12, 20, 40][between(Number(config.FindEntry("DmRate", 0)), 0, 4)])), FASTEST, SLOWEST);      // DmRate: version 0.9.0
         opt.bar = between(Number(config.FindEntry("DmBar", opt.bar)), 12, 30); opt.font = between(Number(config.FindEntry("DmFont", opt.font)), 8, opt.bar - 2);
         opt.back = between(Number(config.FindEntry("DmBack", opt.back)), 0, 100); opt.head = between(Number(config.FindEntry("DmHead", opt.head)), 0, 100);
         n = between(Number(config.FindEntry("DmN", wins.length)), 1, MOST);
@@ -707,12 +846,13 @@ function OnModuleActivated(config) {
         }
     }
     if (!greeted && greeting == undefined) { welcome(); }
+    for (i = 0; i < wins.length; i++) { wins[i]._visible = !hidden; }
     changed = true;
 }
 function OnModuleDeactivated() {
     var i; var k; var w; var a = new com.Utils.Archive();
     if (panel != undefined) { closeSettings(); }
-    a.AddEntry("DmName", opt.name); a.AddEntry("DmRate", opt.poll); a.AddEntry("DmBar", opt.bar); a.AddEntry("DmFont", opt.font); a.AddEntry("DmBack", opt.back); a.AddEntry("DmHead", opt.head); a.AddEntry("DmN", wins.length); a.AddEntry("DmHello", greeted ? 1 : 0);
+    a.AddEntry("DmName", opt.name); a.AddEntry("DmEvery", opt.poll); a.AddEntry("DmBar", opt.bar); a.AddEntry("DmFont", opt.font); a.AddEntry("DmBack", opt.back); a.AddEntry("DmHead", opt.head); a.AddEntry("DmN", wins.length); a.AddEntry("DmHello", greeted ? 1 : 0); a.AddEntry("DmHide", hidden ? 1 : 0);
     for (i = 0; i < wins.length; i++) {
         w = wins[i]; k = i == 0 ? "" : "" + i;
         a.AddEntry("DmX" + k, w._x); a.AddEntry("DmY" + k, w._y); a.AddEntry("DmW" + k, w.wide); a.AddEntry("DmH" + k, w.high); a.AddEntry("DmM" + k, w.mode);
