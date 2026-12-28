@@ -1,0 +1,5 @@
+src/data/
+src/out/
+src/sheet.png
+src/strip.png
+__pycache__/

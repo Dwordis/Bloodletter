@@ -1,0 +1,742 @@
+// In-game damage meter for Age of Conan. Its numbers are the client's own combat log (/logcombat on).
+//
+// A Flash window cannot open the log while the client is writing it. So the chat script (Scripts/bloodletter) closes the log,
+// changes the setting "dps_tick" and opens the log again, about 2.5 times a second. The client runs those three commands
+// without anything in between and tells this window about the setting at once: tick() asks for the file and waits the few
+// milliseconds until the client's file thread has read it. No combat message can arrive in that time, so nothing is lost.
+
+var LOG_DIR = "../../../../";    // from Data/Gui/Default/Flash to the game folder
+var IDLE = 8;                    // seconds without damage that end a fight
+var KEEP = 25;                   // finished fights kept
+var MOST = 4; var MINW = 240; var MINH = 74; var BAR = 20; var LIST = 37;
+var GAPS = [400, 800, 1200, 2000, 4000]; var GAPTEXT = ["0.4 s", "0.8 s", "1.2 s", "2 s", "4 s"];
+var MODES = [
+    {id: "dmg", title: "Damage Done", rate: true}, {id: "heal", title: "Healing Done", rate: true},
+    {id: "taken", title: "Damage Taken", rate: true}, {id: "deaths", title: "Deaths", rate: false}];
+// Barbarian, Guardian, Conqueror, Priest of Mitra, Tempest of Set, Bear Shaman, Dark Templar, Assassin, Ranger, Necromancer,
+// Herald of Xotli, Demonologist: the order of the class symbols and of the numbers in DamageMeter.txt
+var COLORS = [0xA71827, 0x5A97BC, 0xEC4F90, 0x9E660F, 0x58D0E9, 0x7DD950, 0x5D51D9, 0x8E1A95, 0x7F9E24, 0x23685E, 0xFE9EAC, 0xA47CFB];
+var NOCLASS = 0x6E6A62;
+var TYPES = {slashing: 0xC42E3A, piercing: 0xDE6FBE, crushing: 0x8C6544, fire: 0xEE6A12, electrical: 0x3672E8, holy: 0xDDC235, unholy: 0x8138C8, poison: 0x4C9A2A, frost: 0x35B4CC};
+var STRIKES = {slash: "slashing", slashes: "slashing", pierce: "piercing", pierces: "piercing", crush: "crushing", crushes: "crushing"};
+var HEALING = 0x2FA04E;
+var ART = ART;                   // size of the pictures inside this file, filled in by build.py
+var NAME = "Bloodletter"; var AUTHOR = "by Dwordis on GitHub, Discord: @gangsta_2000";
+var root = this; var wins = []; var spare = []; var made = 0; var front = undefined; var panel = undefined; var panelClip = undefined;
+var DEFAULTS = {name: "", poll: 0, bar: 17, font: 11, back: 80, head: 100};      // back, head: opacity of the background and the title bar in %
+var opt = {}; reset();
+
+function reset() { for (var k in DEFAULTS) { opt[k] = DEFAULTS[k]; } }
+function two(n) { return n < 10 ? "0" + n : "" + n; }
+// Direct3D may switch the client's arithmetic to 24 bits, so a result as large as a time of day in milliseconds since 1970 can be
+// two minutes off. Differences of two times are exact; nothing else may be calculated with a time.
+function ms() { return new Date().getTime(); }
+
+// ---------------------------------------------------------------- log lines -> fights
+var VERBS = {hit: 1, hits: 1, slash: 1, slashes: 1, pierce: 1, pierces: 1, crush: 1, crushes: 1,
+    crit: 2, crits: 2, heal: 3, heals: 3};
+var side = {You: 1};             // name -> 1 friend, 2 enemy
+var fights = [];                 // newest last
+var overall = newFight();
+var fight = null; var struck = false;
+var lineAt = 0;                  // when the line being read was written, in seconds of the day
+var early = [];                  // casts seen between fights: {who, what, at}. The last seconds of them belong to the next fight
+var dayBase = 0; var lastClock = 0;
+
+function newFight() { return {first: 0, last: 0, secs: 0, name: "", foes: {}, best: 0, who: {}}; }
+function resetData() {
+    fights = []; overall = newFight(); fight = null;
+    for (var i = 0; i < wins.length; i++) { wins[i].sel = 0; home(wins[i]); }
+}
+function person(f, name) {
+    var p = f.who[name];
+    if (p == undefined) { p = {name: name, dmg: 0, heal: 0, taken: 0, deaths: 0, misses: 0, casts: {}, open: {}, landed: {}, ab: {dmg: {}, heal: {}, taken: {}, deaths: {}}}; f.who[name] = p; }
+    return p;
+}
+function add(f, name, kind, ability, amount, crit, from, type) { // from: who did it, for damage taken
+    var p = person(f, name); p[kind] += amount;
+    var key = from == undefined ? ability : from + ": " + ability; var a = p.ab[kind][key];
+    if (a == undefined) { a = {key: key, name: ability, from: from, sum: 0, n: 0, crits: 0, max: 0, min: amount, types: {}}; p.ab[kind][key] = a; }
+    a.sum += amount; a.n += 1;
+    if (crit) { a.crits += 1; }
+    if (amount > a.max) { a.max = amount; }
+    if (amount < a.min) { a.min = amount; }
+    if (type != undefined) { a.types[type] = a.types[type] == undefined ? amount : a.types[type] + amount; }
+    if (kind == "dmg") {         // the cast this hit belongs to has landed
+        key = base(ability); var t = p.open[key];
+        if (t != undefined) { p.open[key] = undefined; if (lineAt - t <= LAND) { p.landed[key] = p.landed[key] == undefined ? 1 : p.landed[key] + 1; } }
+    }
+}
+function both(name, kind, ability, amount, crit, from, type) {
+    add(fight, name, kind, ability, amount, crit, from, type); add(overall, name, kind, ability, amount, crit, from, type);
+}
+var LAND = 3;                    // a cast that has done no damage after so many seconds has missed
+function count(f, name, spell, at) {                                 // one cast of a spell, or one miss
+    var p = person(f, name);
+    if (spell == undefined) { p.misses += 1; } else { p.casts[spell] = p.casts[spell] == undefined ? 1 : p.casts[spell] + 1; p.open[spell] = at; }
+}
+function learn(a, b, same) {     // sides spread from You: who heals a friend is one, who fights a friend is not
+    if (a == b) { return; }
+    if (side[a] != undefined && side[b] == undefined) { side[b] = same ? side[a] : 3 - side[a]; }
+    else if (side[b] != undefined && side[a] == undefined) { side[a] = same ? side[b] : 3 - side[b]; }
+}
+function endFight() {
+    if (fight == null) { return; }
+    overall.secs += fight.last - fight.first + 1;
+    fights.push(fight); fight = null;
+    if (fights.length > KEEP) { fights.shift(); }
+    for (var i = 0; i < wins.length; i++) {           // an earlier fight on show moves one back
+        if (wins[i].sel > 0) { wins[i].sel = Math.min(wins[i].sel + 1, fights.length); }
+    }
+}
+function clock(line) {
+    var t = Number(line.substr(1, 2)) * 3600 + Number(line.substr(4, 2)) * 60 + Number(line.substr(7, 2));
+    if (t < lastClock - 43200) { dayBase += 86400; }
+    lastClock = t;
+    return dayBase + t;
+}
+function event(line) {           // deaths, casts and misses. The log never says which ability missed
+    var n = line.length; while (n > 11 && line.charCodeAt(n - 1) < 33) { n--; }
+    var text = line.substring(11, n); n -= 11; var end = text.substring(n - 6, n); var who = ""; var what = undefined;
+    if (end == " died.") { if (fight != null) { both(text.substring(0, n - 6), "deaths", "Deaths", 1, false); } return; }
+    var at = text.indexOf(" casts ");
+    if (at > 0) { who = text.substring(0, at); what = text.substring(at + 7, n); }
+    else if (text.substring(0, 22) == "You successfully cast ") {
+        who = "You"; what = text.substring(22, text.charAt(n - 1) == "." ? n - 1 : n); if (what.substring(0, 6) == "spell ") { what = what.substring(6, what.length); }
+    }
+    else if (end == "isses.") { who = text.substring(0, n - 8); }
+    else if (text.substring(n - 18, n) == " your combat move.") { who = "You"; }
+    else { return; }
+    var now = clock(line); lineAt = now; if (what != undefined) { what = base(what); }
+    count(overall, who, what, now);
+    if (fight != null && now - fight.last <= IDLE) { count(fight, who, what, now); }
+    else if (what != undefined) { early.push({who: who, what: what, at: now}); if (early.length > 200) { early.shift(); } }
+}
+function parseLine(line) {
+    if (line.length < 14 || line.charAt(0) != "[") { return; }
+    var at = line.lastIndexOf(" for "); if (at < 0) { event(line); return; }
+    var amount = parseInt(line.substring(at + 5, line.length), 10); if (isNaN(amount)) { event(line); return; }
+    var text = line.substring(11, at);
+    if (text == "You are healed") {
+        if (fight != null && clock(line) - fight.last <= IDLE) { both("You", "heal", "Health tap", amount, false); }
+        return;
+    }
+    // "<who>[ability] <verb> <whom>": abilities are capitalised, so the first lower-case verb is the one
+    var w = text.split(" ");
+    var i = 1; var kind = 0;
+    while (i < w.length - 1) { kind = VERBS[w[i]]; if (kind == 1 || kind == 2 || kind == 3) { break; } i++; }
+    if (i >= w.length - 1) { return; }
+    var crit = kind == 2;
+    var n = i;
+    if (w[i - 1] == "critically") { crit = true; n = i - 1; }
+    var src = w.slice(0, n).join(" ");
+    var dst = w.slice(i + 1).join(" ");
+    var ability = "Melee";
+    if (w[0] == "Your") { ability = w.slice(1, n).join(" "); src = "You"; }
+    else {
+        var q = src.indexOf("'s ");
+        if (q > 0) { ability = src.substring(q + 3, src.length); src = src.substring(0, q); }
+    }
+    if (ability == "offhand") { ability = "Offhand"; }
+    if (dst == "you" || dst == "yourself") { dst = "You"; }
+    var now = clock(line); lineAt = now;
+    vote(src, ability);
+    if (kind == 3) {
+        learn(src, dst, true);
+        if (fight != null && now - fight.last <= IDLE) { both(src, "heal", ability, amount, crit); }
+        return;
+    }
+    if (src == dst) { return; }
+    var type = STRIKES[w[i]];       // "slashes ... for 21." or "hits ... for 21 fire damage."
+    if (type == undefined) { type = line.substring(at + 5, line.length).split(" "); type = type[2] != undefined && type[2].substring(0, 6) == "damage" ? type[1] : "other"; }
+    learn(src, dst, false);
+    if (fight != null && now - fight.last > IDLE) { endFight(); }
+    if (fight == null) {
+        fight = newFight(); fight.first = now;
+        for (i = 0; i < early.length; i++) { if (now - early[i].at <= 5) { count(fight, early[i].who, early[i].what, early[i].at); } }
+        early = [];
+    }
+    fight.last = now; struck = true;
+    both(src, "dmg", ability, amount, crit, undefined, type);
+    both(dst, "taken", ability, amount, crit, src, type);
+    if (side[dst] == 2) {
+        var s = fight.foes[dst]; if (s == undefined) { s = 0; }
+        s += amount; fight.foes[dst] = s;
+        if (s > fight.best) { fight.best = s; fight.name = dst; }
+    }
+}
+
+// ---------------------------------------------------------------- classes and ability icons
+// DamageMeter.txt: lines "i<first letter>|ability~icon|...|" and "c<first letter>|ability~class.class|...|".
+// The log names no classes, but most class abilities belong to one class only. Every different ability a player uses is one
+// vote, shared between the classes that have it. Players have one-word names, so guards and the like get no class.
+var table = undefined; var bases = {}; var icons = {}; var owners = {}; var votes = {}; var klass = {};
+
+function readTable(src) {
+    table = {};
+    if (src == undefined) { return; }
+    var part = src.split("\n");
+    for (var i = 0; i < part.length; i++) { if (part[i].length > 3) { table[part[i].substring(0, 2)] = part[i]; } }
+}
+function find(kind, name) {      // the value of a name in the table, or ""
+    var s = table[kind + name.charAt(0)]; if (s == undefined) { return ""; }
+    var at = s.indexOf("|" + name + "~"); if (at < 0) { return ""; }
+    at += name.length + 2; return s.substring(at, s.indexOf("|", at));
+}
+function madeOf(s, from, to) {   // only characters between the two
+    for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); if (c < from || c > to) { return false; } }
+    return s.length > 0;
+}
+function base(ability) {         // without the rank: "Butcher V", "Smite (Rank 2)", "Flesh Rot (3)"
+    var b = bases[ability]; if (b != undefined) { return b; }
+    var at = ability.lastIndexOf(" "); b = ability;
+    if (at > 0) {
+        var end = ability.substring(at + 1, ability.length); var cut = at; var n = end.length - 1;
+        if (end.charAt(n) == ")") {
+            if (end.charAt(0) == "(") { end = end.substring(1, n); }
+            else { end = ability.substring(at - 6, at) == " (Rank" ? end.substring(0, n) : ""; cut = at - 6; }
+            if (madeOf(end, 48, 57)) { b = ability.substring(0, cut); }
+        } else if (madeOf(end, 48, 57) || (madeOf(end, 73, 88) && madeOf(end.split("I").join("").split("V").join("") + "X", 88, 88))) { b = ability.substring(0, at); }
+    }
+    bases[ability] = b; return b;
+}
+var CLASS_IDS = {}; var CLASS_STAT = 304; var me = {name: "", cls: -1};     // your own character, as the client knows it
+var ids = [18, 20, 22, 24, 28, 29, 31, 34, 39, 41, 43, 44]; for (var ci = 0; ci < 12; ci++) { CLASS_IDS[ids[ci]] = ci; }
+function whoAmI() {
+    var c = _global.com.GameInterface.Game.Character; if (c == undefined) { return; }
+    c = c.GetClientCharacter(); if (c == undefined) { return; }
+    var n = c.GetName(); if (n == undefined || n == "") { return; }
+    var k = CLASS_IDS[c.GetStat(CLASS_STAT, 2)]; if (k == undefined) { k = -1; }
+    if (n == me.name && k == me.cls) { return; }
+    if (n != me.name) { votes.You = undefined; klass.You = undefined; }
+    me = {name: n, cls: k}; if (k >= 0) { klass.You = k; }
+    if (panel != undefined && opt.name == "") { panel.name.text = n; }
+    dirty = true;
+}
+function vote(name, ability) {
+    if (name == "You" && me.cls >= 0) { return; }
+    var b = base(ability); var c = owners[b]; var i;
+    if (c == undefined) {
+        c = find("c", b); c = c == "" ? [] : c.split(".");
+        for (i = 0; i < c.length; i++) { c[i] = Number(c[i]); }
+        owners[b] = c;
+    }
+    if (c.length == 0 || name.indexOf(" ") >= 0) { return; }
+    var v = votes[name];
+    if (v == undefined) { v = {seen: {}, score: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}; votes[name] = v; }
+    var n = v.seen[b] == undefined ? 1 : v.seen[b] + 1; v.seen[b] = n;
+    if (n != 1 && (n != 10 || c.length > 1)) { return; }
+    var best = 0; var next = 0; var score = v.score;
+    for (i = 0; i < c.length; i++) { score[c[i]] += n == 1 ? 1 / c.length : 0.31; }
+    for (i = 0; i < 12; i++) { if (score[i] > score[best]) { best = i; } }
+    for (i = 0; i < 12; i++) { if (i != best) { next = Math.max(next, score[i]); } }
+    // Some abilities also come from items or other players, so one is not enough: two different ones, or ten uses of one
+    if (score[best] > 1.3 && score[best] - next > 0.3) { klass[name] = best; }
+}
+function iconOf(ability) {       // -1 when there is none
+    var i = icons[ability]; if (i != undefined || table == undefined) { return i == undefined ? -1 : i; }
+    var s = find("i", base(ability)); i = s == "" ? -1 : Number(s);
+    icons[ability] = i; return i;
+}
+
+// ---------------------------------------------------------------- following the log
+// The client names a log by the minute it was opened, so every minute has its own file. While the script closes the log every
+// round, the file just closed is the one named by the round before. A file that the client has moved on from can be read any time.
+var files = [];                  // logs still to be read, oldest first: {name, pos: characters already read, tries}
+var opened = ""; var beat = 0; var rounds = 0;         // the log the script last opened, and when it last called
+var LIVE_MAX = 400000;           // characters. From about 540,000 on the client's loader keeps the file so long that every reopening fails, so the rest waits for the next file
+var hold = 8; var calm = 0; var probe = false; var asking = undefined; var askedAt = 0; var askedFrame = 0; var good = 0; var born = ms(); var frames = 0;
+var hitAt = 0; var hooked = undefined;                 // the last fighting seen: out of combat the log is read less often
+var queue = []; var queueAt = 0; var dirty = false;
+
+function logNow() {
+    var d = new Date();
+    return "CombatLog-" + d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + "_" + two(d.getHours()) + two(d.getMinutes()) + ".txt";
+}
+function due(now) { return now - askedAt >= (now - hitAt < 10000 ? GAPS[opt.poll] : Math.max(GAPS[opt.poll], 1200)) - 200; }
+function tick() {                // the log is closed until this returns
+    if (Number(script.GetValue()) == 0) { check(); return; }
+    var now = ms(); beat = now; rounds += 1;
+    if (opened != "") {
+        if (files.length == 0 || files[files.length - 1].name != opened) { files.push({name: opened, pos: 0, tries: 0}); if (files.length > 60) { files.shift(); } }
+        if (files.length == 1 && asking == undefined && due(now) && files[0].pos < LIVE_MAX && patience(files[0].pos) <= 48) { ask(true, now); probe = true; letGo(patience(files[0].pos)); }
+    }
+    opened = logNow();
+}
+function patience(size) { return hold * (1 + size / 400000); }     // ms: a big file takes the reader longer, and so does a busy computer
+// The script calls once more right after it opened the log again. The window cannot see whether that worked, but it can ask for the
+// file: while the client is writing it nobody gets it. An answer with text means the reader still had the file, so it needs longer.
+function check() {
+    if (!probe) { return; }
+    probe = false; if (opened != files[0].name) { return; }
+    var lv = new LoadVars(); lv.onData = function(src) { settle(src == undefined || src.length == 0); }; lv.load(LOG_DIR + opened);
+}
+function settle(fine) {
+    if (!fine) { hold = Math.min(hold + 4, 32); calm = 0; return; }
+    calm += 1; if (calm > 150) { calm = 0; hold = Math.max(hold - 1, 8); }
+}
+function letGo(wait) {           // from the next change of the clock on, which moves in steps of up to 16 ms; a big file takes longer
+    var t = ms(); while (ms() == t) { }
+    t = ms(); while (ms() - t < wait) { }
+}
+function ask(live, now) {
+    var lv = new LoadVars(); lv.file = files[0]; lv.live = live; lv.at = now;
+    lv.last = !live || logNow() != files[0].name;      // nothing will be added to this file
+    asking = lv; askedAt = now; askedFrame = frames;
+    lv.onData = function(src) { if (this == asking) { asking = undefined; answer(this, src); } };
+    lv.load(LOG_DIR + files[0].name);
+}
+function answer(lv, src) {
+    var f = lv.file;
+    if (files[0] != f) { return; }
+    if (src == undefined || src.length == 0) {
+        f.tries += 1; if (!lv.live && f.tries > 20) { files.shift(); }
+        return;
+    }
+    var n = src.length; good = lv.at; f.tries = 0;
+    if (n > f.pos) { queue = queue.slice(queueAt).concat(src.substring(f.pos, n).split("\n")); queueAt = 0; f.pos = n; }
+    if (lv.last) { files.shift(); }
+}
+function drain() {
+    var n = 0; var t = ms();
+    while (queueAt < queue.length && n < 200) {
+        parseLine(queue[queueAt]); queueAt++; n++;
+        if (n % 20 == 0 && ms() - t > 4) { break; }
+    }
+    if (n > 0 && queueAt >= queue.length) { queue = []; queueAt = 0; dirty = true; }
+    if (struck) { struck = false; hitAt = t; }
+}
+function step() {
+    frames += 1;
+    if (asking != undefined && frames - askedFrame > 300) { asking = undefined; }
+    if (table != undefined) { drain(); }
+    if (files.length > 1 && asking == undefined && queue.length == 0) { ask(false, ms()); }
+    if (changed && frames % 4 == 0) { changed = false; dress(); }
+    if (dirty) { draw(); }
+}
+function hitSeen() { hitAt = ms(); }
+function hook() {                // the signal belongs to the client's own windows and may be made after this one
+    var s = _global.com.GlobalSignal.SignalDamageInfo;
+    if (s != undefined && s != hooked) { hooked = s; s.Connect(hitSeen, root); }
+}
+
+// ---------------------------------------------------------------- what a window lists
+// mode, sel: 0 current, 1.. fights counted back, -1 overall.   first: first row shown
+// detail: the player whose abilities are listed.   ability: the key of the ability whose numbers are listed
+function home(w) { w.detail = null; w.ability = null; w.first = 0; }
+function back(w) { if (w.ability != null) { w.ability = null; } else { w.detail = null; } w.first = 0; show(w); }
+function named(name) { return name != "You" ? name : (opt.name != "" ? opt.name : (me.name != "" ? me.name : name)); }
+function shown(w) {
+    if (w.sel == -1) { return overall; }
+    if (w.sel == 0 && fight != null) { return fight; }
+    var i = fights.length - (w.sel == 0 ? 1 : w.sel);
+    return i >= 0 && fights[i] != undefined ? fights[i] : newFight();
+}
+function seconds(f) {
+    var s = f == overall ? f.secs + (fight != null ? fight.last - fight.first + 1 : 0) : f.last - f.first + 1;
+    return s < 1 ? 1 : s;
+}
+function decimal(n, of) {        // n tenths or hundredths. A division would show as 38.4000015258789 in the client, see ms()
+    var whole = Math.floor(n / of); var rest = n - whole * of;
+    return whole + "." + (of == 100 && rest < 10 ? "0" : "") + rest;
+}
+// Export. A window cannot write to a chat channel, only print in the player's own chat. So it prints a link; the page behind it
+// shows the numbers and has a link per channel, and that one runs the script "bloodlettershare" with the numbers as its arguments.
+// Arguments end at a space, and the quotes and brackets would end the link, so those are replaced.
+var CHANNELS = ["group", "raid", "guild", "say"]; var SHARED = 10; var TAGS = ["Barb", "Guard", "Conq", "PoM", "ToS", "BS", "DT", "Sin", "Ranger", "Necro", "HoX", "Demo"];
+var SPACE = "&nbsp;";
+function swap(text, a, b) { return text.split(a).join(b); }
+function plain(text) { return swap(swap(swap(swap(text, "\"", ""), "'", "`"), "<", ""), ">", ""); }
+function share(w) {
+    var f = shown(w); var got = listing(w, f); var rows = got.rows; var i; var m = MODES[w.mode]; var a;
+    if (rows.length == 0) { return; }
+    var title = (w.detail != null ? named(w.detail) + ": " : "") + (w.ability != null ? rows.title : m.title) + ", " + (w.sel == -1 ? "overall" : (f.name != "" ? f.name : "last fight")) + ", " + time(seconds(f));
+    title = plain(title); var page = "<font color=#ffcc00>" + title + "</font><br>"; var words = " " + swap(title, " ", SPACE);
+    for (i = 0; i < rows.length && i < SHARED; i++) {
+        a = rows[i]; a = plain(a.text + (a.cls >= 0 ? " [" + TAGS[a.cls] + "]" : "") + (w.ability != null ? ": " : "  ") + a.right);
+        page += "<br>" + a; words += " " + swap(a, " ", SPACE);
+    }
+    page += "<br><br>Send to:";
+    for (i = 0; i < CHANNELS.length; i++) { page += " <a href='chatcmd:///bloodlettershare " + CHANNELS[i] + words + "'>[" + CHANNELS[i] + "]</a>"; }
+    com.GameInterface.UtilsBase.PrintChatText("<a href=\"text://" + page + "\">[" + NAME + ": " + title + "]</a> Click to look at it or send it.");
+}
+function short(n) {
+    if (n >= 1000000) { return decimal(Math.floor(n / 10000), 100) + "M"; }
+    if (n >= 10000) { return decimal(Math.floor(n / 100), 10) + "k"; }
+    return "" + Math.floor(n);
+}
+function time(s) { return Math.floor(s / 60) + ":" + two(s % 60); }
+function hue(name) { return klass[name] == undefined ? NOCLASS : COLORS[klass[name]]; }
+function byValue(a, b) { return a.value != b.value ? b.value - a.value : (a.name < b.name ? -1 : 1); }
+function listing(w, f) {         // rows: {name: what a click opens, text, right, value: length of the bar, color, cls, icon}
+    var out = []; var m = MODES[w.mode]; var id = m.id; var secs = seconds(f); var i; var total = 0; var p = f.who[w.detail]; var a;
+    if (w.ability != null) { a = p == undefined ? undefined : p.ab[id][w.ability]; return a == undefined ? {rows: out, total: 0} : {rows: numbers(w, p, a), total: a.sum}; }
+    if (w.detail != null) {
+        if (p != undefined) {
+            var set = p.ab[id];
+            for (var k in set) {
+                a = set[k];
+                out.push({name: a.key, text: a.from == undefined ? a.name : a.name + " - " + named(a.from), value: a.sum, color: tint(id, a), icon: iconOf(a.name), cls: -2,
+                    note: a.from == undefined ? Math.round(a.crits * 100 / a.n) + "% crit" : a.n + (a.n == 1 ? " hit" : " hits")});
+            }
+        }
+    } else {
+        for (var n in f.who) {
+            var v = f.who[n][id];
+            if (side[n] == 1 && v > 0) {
+                out.push({name: n, text: named(n), value: v, note: m.rate ? short(v / secs) : "", color: hue(n), cls: klass[n] == undefined ? -1 : klass[n], icon: -1});
+            }
+        }
+    }
+    out.sort(byValue);
+    for (i = 0; i < out.length; i++) { total += out[i].value; }
+    for (i = 0; i < out.length; i++) {
+        a = out[i]; a.text = (i + 1) + ". " + a.text;
+        a.right = m.id == "deaths" ? "" + a.value : short(a.value) + " (" + a.note + ", " + decimal(Math.floor(a.value * 1000 / total), 10) + "%)";
+    }
+    return {rows: out, total: total};
+}
+function typesOf(a) {            // most damage first
+    var out = []; for (var k in a.types) { out.push(k); }
+    out.sort(function(x, y) { return a.types[y] - a.types[x]; }); return out;
+}
+function tint(id, a) {           // an ability's bar: green for healing, else by the type that did most of its damage
+    if (id == "heal") { return HEALING; }
+    var c = TYPES[typesOf(a)[0]]; return c == undefined ? NOCLASS : c;
+}
+function numbers(w, p, a) {      // everything the log says about one ability
+    var out = []; var id = MODES[w.mode].id; var spell = base(a.name); var c = p.casts[spell]; var hit = p.landed[spell];
+    var line = function(text, right, value) { out.push({name: "", text: text, right: right, value: value, color: tint(id, a), cls: -2, icon: out.length == 0 ? iconOf(a.name) : -1}); };
+    if (id == "taken") { line("From", named(a.from), 0); } else { line("Casts", c == undefined ? "not in the log" : "" + c, 0); }
+    if (id != "heal") { line("Damage type", typesOf(a).join(", ").split("other").join("not named"), 0); }
+    line(id == "heal" ? "Heals" : "Hits", "" + a.n, a.n);
+    line("Crits", a.crits + " (" + Math.round(a.crits * 100 / a.n) + "%)", a.crits);
+    if (id == "dmg") {           // the log names no ability when something misses, so casts without damage stand in for it, where a cast normally does damage at once
+        if (hit != undefined && hit * 2 >= c) { c -= hit; if (p.open[spell] != undefined && lineAt - p.open[spell] <= LAND) { c -= 1; } line("Casts without damage", "" + c + (c > 0 ? " (likely missed)" : ""), 0); }
+        line("Misses, all abilities", "" + p.misses, 0);
+    }
+    line("Average", short(a.sum / a.n), 0); line("Lowest", short(a.min), 0); line("Largest", short(a.max), 0);
+    return out;
+}
+function turn(w, by) {
+    home(w); w.sel += by;
+    if (w.sel > fights.length) { w.sel = -1; }
+    if (w.sel < -1) { w.sel = fights.length; }
+    show(w);
+}
+function hint() {
+    if (good != 0) { return ""; }
+    if (ms() - born < 15000) { return "Waiting for the combat log"; }
+    return "No combat log yet.\nType /bloodletter";
+}
+
+// ---------------------------------------------------------------- drawing
+function box(mc, w, h, color, alpha) {
+    mc.clear(); mc.beginFill(color, alpha);
+    mc.moveTo(0, 0); mc.lineTo(w, 0); mc.lineTo(w, h); mc.lineTo(0, h); mc.lineTo(0, 0); mc.endFill();
+}
+function format(tf, size, color, align) {
+    var f = new TextFormat(); f.font = "_StandardFont"; f.size = size; f.color = color; f.align = align;
+    tf.setNewTextFormat(f); tf.setTextFormat(f);
+}
+function label(mc, name, x, y, w, h, size, color, align, text) {
+    mc.createTextField(name, mc.getNextHighestDepth(), x, y, w, h);
+    var tf = mc[name]; tf.selectable = false; tf.multiline = false; tf.wordWrap = false;
+    format(tf, size, color, align); tf.text = text;
+    return tf;
+}
+function button(mc, name, x, y, w, h, text, act) {
+    var b = mc.createEmptyMovieClip(name, mc.getNextHighestDepth());
+    box(b, w, h, 0x3A3630, 100); b._x = x; b._y = y; b.act = act; b.win = mc;
+    if (text != "") { label(b, "t", 0, (h - 18) / 2, w, 18, 11, 0xD8C89A, "center", text); }
+    b.onRollOver = function() { this._alpha = 70; };
+    b.onRollOut = function() { this._alpha = 100; };
+    b.onReleaseOutside = b.onRollOut;
+    b.onPress = function() { this.act(this.win); };
+    return b;
+}
+function gear(mc, x, y, r) {     // eight teeth around a hole
+    var i; var a; var d;
+    mc.beginFill(0xD8C89A, 100);
+    for (i = 0; i <= 32; i++) {
+        a = (i - 0.5) * Math.PI / 16; d = i % 4 < 2 ? r : r * 0.72;
+        if (i == 0) { mc.moveTo(x + d * Math.cos(a), y + d * Math.sin(a)); } else { mc.lineTo(x + d * Math.cos(a), y + d * Math.sin(a)); }
+    }
+    mc.endFill(); mc.beginFill(0x3A3630, 100);
+    for (i = 0; i <= 12; i++) {
+        a = i * Math.PI / 6; d = r * 0.34;
+        if (i == 0) { mc.moveTo(x + d, y); } else { mc.lineTo(x + d * Math.cos(a), y + d * Math.sin(a)); }
+    }
+    mc.endFill();
+}
+function screen() {
+    var v = Stage.visibleRect;
+    return v == undefined ? {x: 0, y: 0, width: Stage.width, height: Stage.height} : v;
+}
+function keepInside(mc) {
+    var v = screen();
+    mc._x = Math.round(Math.max(v.x, Math.min(mc._x, v.x + v.width - 60))); mc._y = Math.round(Math.max(v.y, Math.min(mc._y, v.y + v.height - 40)));
+}
+function raise(w) { if (front != undefined && w.getDepth() < front.getDepth()) { w.swapDepths(front); } front = w; }     // the front window has the highest depth
+
+// ---------------------------------------------------------------- the rows of a window
+function makeRow(w, i) {
+    var r = w.list.createEmptyMovieClip("row" + i, i + 1); r.win = w; r.key = ""; r.tone = -1;
+    r.createEmptyMovieClip("back", 1); r.createEmptyMovieClip("bar", 2); r.createEmptyMovieClip("icon", 3);
+    r.icon.createEmptyMovieClip("bg", 1);
+    label(r, "a", 0, 0, 100, 20, 11, 0xFFFFFF, "left", ""); label(r, "b", 0, 0, 100, 20, 11, 0xFFFFFF, "right", "");
+    var dark = [new flash.filters.DropShadowFilter(1, 45, 0, 100, 2, 2, 5, 1, false, false, false)]; r.a.filters = dark; r.b.filters = dark;
+    r.onPress = function() {
+        var t = this.win; raise(t);
+        if (t.detail == null) { t.detail = this.who; } else if (t.ability == null && MODES[t.mode].id != "deaths") { t.ability = this.who; } else { back(t); return; }
+        t.first = 0; show(t);
+    };
+    r.onRollOver = function() { this.bar._alpha = 70; };
+    r.onRollOut = function() { this.bar._alpha = 100; };
+    r.onReleaseOutside = r.onRollOut;
+    w.rows[i] = r; styleRow(w, r, i);
+    return r;
+}
+function styleRow(w, r, i) {     // for the chosen bar height, font size and window width
+    var h = opt.bar; var y = Math.round((h - opt.font * 1.25) / 2 - 2);
+    r._x = 2; r._y = i * (h + 1); r.wide = w.wide - 4; r.key = ""; r.tone = -1;
+    box(r.back, r.wide, h, 0x0C0B09, 100); r.back._alpha = opt.back;
+    r.bar._x = h; r.a._x = h + 1; r.a._y = y; r.b._y = y; r.a._height = opt.font + 10; r.b._height = opt.font + 10;
+    format(r.a, opt.font, 0xFFFFFF, "left"); format(r.b, opt.font, 0xFFFFFF, "right");
+}
+function picture(r, e) {         // a class symbol on the class color, or the ability's own icon
+    var key = e.cls == -2 ? "a" + e.icon : "c" + e.cls; var h = opt.bar; var c = r.icon;
+    if (r.key == key) { return; }
+    r.key = key; if (c.pic != undefined) { c.pic.removeMovieClip(); }
+    if (e.cls == -2) { box(c.bg, h, h, 0x0C0B09, 85); } else { box(c.bg, h, h, e.cls < 0 ? e.color : e.color, 60); }
+    if ((e.cls == -2 ? e.icon : e.cls) < 0) { return; }
+    c.attachMovie(key, "pic", 2); c.pic._xscale = (e.cls == -2 ? h - 1 : h) * 100 / ART; c.pic._yscale = c.pic._xscale;     // ART: size of the attached pictures
+}
+function fits(w) { return Math.max(0, Math.floor((w.high - LIST) / (opt.bar + 1))); }
+function draw() { dirty = false; for (var i = 0; i < wins.length; i++) { show(wins[i]); } }
+function show(w) {
+    var f = shown(w); var got = listing(w, f); var list = got.rows; var m = MODES[w.mode]; var total = got.total; var room = fits(w); var most = 1; var i;
+    for (i = 0; i < list.length; i++) { most = Math.max(most, list[i].value); }
+    w.first = Math.max(0, Math.min(w.first, list.length - room));
+    for (var j = 0; j < room || j < w.rows.length; j++) {
+        var e = j < room ? list[j + w.first] : undefined; var r = w.rows[j];
+        if (e == undefined) { if (r != undefined) { r._visible = false; } continue; }
+        if (r == undefined) { r = makeRow(w, j); }
+        r._visible = true; r.who = e.name; picture(r, e);
+        if (r.tone != e.color) { r.tone = e.color; box(r.bar, 100, opt.bar, e.color, 80); }
+        r.bar._visible = e.value > 0; r.bar._xscale = Math.max(1, (r.wide - opt.bar) * e.value / most);
+        r.b.text = e.right; r.b._width = r.wide - 3;
+        r.a.text = e.text; r.a._width = Math.max(30, r.wide - opt.bar - r.b.textWidth - 12);
+    }
+    w.title.text = w.ability != null ? "< " + w.ability : (w.detail != null ? "< " + named(w.detail) + ": " + m.title : m.title);
+    var where = w.sel == -1 ? "Overall" : (w.sel == 0 ? "Current" : "Fight -" + w.sel);
+    if (w.ability != null) { where = named(w.detail) + ": " + m.title; } else if (w.sel != -1 && f.name != "") { where += ": " + f.name; }
+    if (good != 0 && ms() - beat > 10000) { where = "Stopped: type /bloodletter"; }
+    w.sum.text = list.length == 0 ? "" : time(seconds(f)) + "  " + short(total) + (m.rate ? "  " + short(total / seconds(f)) + "/s" : "");
+    w.where.text = where; w.where._width = Math.max(40, w.wide - w.sum.textWidth - 20);
+    w.msg.text = list.length == 0 ? hint() : "";
+}
+
+// ---------------------------------------------------------------- the windows
+function size(w, wide, high) {
+    var v = screen(); w.wide = Math.round(Math.max(MINW, Math.min(900, wide))); w.high = Math.round(Math.max(MINH, Math.min(v.height, high)));
+    box(w.bg, w.wide, w.high, 0x14120F, 100); box(w.head, w.wide, BAR, 0x2A2620, 100); box(w.info, w.wide, 15, 0x1D1A16, 100); box(w.hit, w.wide - 166, BAR, 0, 0);
+    w.title._width = w.wide - 172; w.sum._width = w.wide - 6; w.msg._width = w.wide - 20;
+    w.bMode._x = w.wide - 164; w.bShare._x = w.wide - 126; w.bPrev._x = w.wide - 98; w.bNext._x = w.wide - 80; w.bClear._x = w.wide - 62; w.bSet._x = w.wide - 36; w.bClose._x = w.wide - 18;
+    w.grip._x = w.wide - 10; w.grip._y = w.high - 10;
+    style(w); show(w);
+}
+function style(w) {
+    var info = Math.max(8, Math.min(opt.font - 1, 12));
+    format(w.title, Math.min(opt.font, 13), 0xF0D890, "left"); format(w.where, info, 0xA8A090, "left"); format(w.sum, info, 0xD8D0C0, "right");
+    w.title._y = Math.round((BAR - Math.min(opt.font, 13) * 1.25) / 2 - 2); w.where._y = Math.round(BAR + (15 - info * 1.25) / 2 - 2); w.sum._y = w.where._y;
+    w.bg._alpha = opt.back; w.info._alpha = opt.back; w.head._alpha = opt.head;       // an invisible background still catches clicks
+    for (var i = 0; i < w.rows.length; i++) { styleRow(w, w.rows[i], i); }
+}
+function dress() { for (var i = 0; i < wins.length; i++) { style(wins[i]); show(wins[i]); } }
+function addWindow(x, y, wide, high, mode) {
+    var w = spare.length > 0 ? spare.pop() : makeWindow();
+    w._x = x; w._y = y; w.mode = mode; w.sel = 0; home(w); w._visible = true;
+    wins.push(w); size(w, wide, high); keepInside(w); raise(w);
+    return w;
+}
+function makeWindow() {
+    made += 1;
+    var w = root.createEmptyMovieClip("win" + made, 100 + made); w.rows = []; w.wide = 300; w.high = 200; w.mode = 0; w.sel = 0; home(w);
+    w.createEmptyMovieClip("bg", 1); w.bg.onPress = function() { raise(w); }; w.bg.useHandCursor = false;
+    w.createEmptyMovieClip("head", 2); w.createEmptyMovieClip("info", 3); w.info._y = BAR;
+    w.createEmptyMovieClip("list", 4); w.list._y = LIST;
+    label(w, "title", 4, 1, 100, 20, 11, 0xF0D890, "left", ""); label(w, "where", 4, 19, 100, 18, 10, 0xA8A090, "left", ""); label(w, "sum", 2, 19, 100, 18, 10, 0xD8D0C0, "right", "");
+    var msg = label(w, "msg", 10, LIST + 2, 100, 40, 11, 0xD8C89A, "center", ""); msg.multiline = true; msg.wordWrap = true;
+    var hit = w.createEmptyMovieClip("hit", w.getNextHighestDepth()); hit.win = w;
+    hit.onPress = function() { raise(this.win); this.sx = this.win._x; this.sy = this.win._y; this.win.startDrag(false); };
+    hit.onRelease = function() {
+        var t = this.win; t.stopDrag(); keepInside(t);
+        if (Math.abs(t._x - this.sx) + Math.abs(t._y - this.sy) < 3 && t.detail != null) { back(t); }
+    };
+    hit.onReleaseOutside = hit.onRelease;
+    button(w, "bMode", 0, 2, 36, 16, "Mode", function(t) { t.mode = (t.mode + 1) % MODES.length; t.ability = null; t.first = 0; show(t); });
+    button(w, "bShare", 0, 2, 26, 16, "Exp", function(t) { share(t); });
+    button(w, "bPrev", 0, 2, 16, 16, "<", function(t) { turn(t, 1); });
+    button(w, "bNext", 0, 2, 16, 16, ">", function(t) { turn(t, -1); });
+    button(w, "bClear", 0, 2, 24, 16, "Clr", function(t) { resetData(); draw(); });
+    gear(button(w, "bSet", 0, 2, 16, 16, "", function(t) { if (panel == undefined) { settings(t); } else { closeSettings(); } }), 8, 8, 6);
+    button(w, "bClose", 0, 2, 16, 16, "x", function(t) { if (wins.length > 1) { dropWindow(t); } else { com.GameInterface.DistributedValueBase.SetDValue("dps_window", true); } });
+    var grip = w.createEmptyMovieClip("grip", w.getNextHighestDepth()); box(grip, 10, 10, 0x8A8068, 80); grip.win = w;
+    grip.onPress = function() {
+        raise(this.win); this.onMouseMove = function() { size(this.win, this.win._xmouse + 5, this.win._ymouse + 5); };
+    };
+    grip.onRelease = function() { delete this.onMouseMove; };
+    grip.onReleaseOutside = grip.onRelease;
+    if (front == undefined) { front = w; }
+    return w;
+}
+function dropWindow(w) {         // only hidden, and used again for the next new window
+    var i; var left = [];
+    for (i = 0; i < wins.length; i++) { if (wins[i] != w) { left.push(wins[i]); } }
+    wins = left; w._visible = false; spare.push(w); values();
+}
+function firstPlace() { var v = screen(); return {x: v.x + v.width - 340, y: v.y + v.height * 0.45}; }
+function another() {             // a new window below the last one, or beside it, with a view no other window has
+    var i; var m = 0; var used = []; var last = wins[wins.length - 1]; var v = screen();
+    if (wins.length >= MOST) { return; }
+    for (i = 0; i < wins.length; i++) { used[wins[i].mode] = true; }
+    while (m < 3 && used[m]) { m += 1; }
+    if (used[m]) { m = 0; }
+    var x = last._x; var y = last._y + last.high + 4;
+    if (y + last.high > v.y + v.height) { y = last._y; x = last._x - last.wide - 4; if (x < v.x) { x = last._x + last.wide + 4; } }
+    addWindow(x, y, last.wide, last.high, m); values();
+}
+function defaults() {
+    var p = firstPlace(); reset();
+    while (wins.length > 1) { dropWindow(wins[wins.length - 1]); }
+    wins[0].mode = 0; wins[0]._x = p.x; wins[0]._y = p.y; size(wins[0], 300, 200); keepInside(wins[0]);
+    changed = true; panel.name.text = me.name; values();
+}
+
+// ---------------------------------------------------------------- the settings
+var changed = false;
+function setter(p, y, text, name, act) {
+    label(p, "l" + name, 10, y, 110, 18, 11, 0xD8D0C0, "left", text);
+    button(p, name + "Less", 126, y, 18, 18, "-", function(t) { act(-1); changed = true; values(); });
+    label(p, name, 146, y, 48, 18, 11, 0xFFFFFF, "center", "");
+    button(p, name + "More", 196, y, 18, 18, "+", function(t) { act(1); changed = true; values(); });
+}
+function values() {
+    if (panel == undefined) { return; }
+    panel.poll.text = GAPTEXT[opt.poll]; panel.bar.text = "" + opt.bar; panel.font.text = "" + opt.font;
+    panel.back.text = opt.back + "%"; panel.head.text = opt.head + "%";
+    panel.windows.text = wins.length + " of " + MOST + " windows"; panel.bNew._alpha = wins.length < MOST ? 100 : 40;
+}
+function between(n, low, high) { return n >= low ? Math.min(high, n) : low; }
+function settings(w) {
+    var v = screen(); if (panelClip == undefined) { makePanel(); }
+    var p = panelClip; panel = p; p.name.text = opt.name != "" ? opt.name : me.name;
+    p._x = w._x - 230; p._y = w._y; if (p._x < v.x) { p._x = w._x + w.wide + 6; }
+    keepInside(p); values(); p._visible = true;
+}
+function makePanel() {
+    var f; var p = root.createEmptyMovieClip("settingsPanel", 9000); panelClip = p;
+    p.createEmptyMovieClip("bg", 1); box(p.bg, 224, 244, 0x14120F, 97); p.bg.onPress = function() { }; p.bg.useHandCursor = false;
+    p.createEmptyMovieClip("hit", 2); box(p.hit, 224, BAR, 0x2A2620, 100);
+    p.hit.onPress = function() { panel.startDrag(false); };
+    p.hit.onRelease = function() { panel.stopDrag(); keepInside(panel); };
+    p.hit.onReleaseOutside = p.hit.onRelease;
+    label(p, "title", 6, 1, 180, 18, 11, 0xF0D890, "left", NAME + " settings");
+    button(p, "bClose", 206, 2, 16, 16, "x", function(t) { closeSettings(); });
+    label(p, "lname", 10, 29, 110, 18, 11, 0xD8D0C0, "left", "Your name");
+    f = label(p, "name", 100, 28, 114, 18, 11, 0xFFFFFF, "left", opt.name);
+    f.type = "input"; f.selectable = true; f.maxChars = 20;
+    f.background = true; f.backgroundColor = 0x2A2620; f.border = true; f.borderColor = 0x6A6250;
+    f.onChanged = function() { var t = panel.name.text; opt.name = t == me.name ? "" : t; changed = true; };      // empty: the character's own name
+    setter(p, 54, "Update every", "poll", function(by) { opt.poll = between(opt.poll + by, 0, GAPS.length - 1); });
+    setter(p, 78, "Bar height", "bar", function(by) { opt.bar = between(opt.bar + by, 12, 30); opt.font = Math.min(opt.font, opt.bar - 2); });
+    setter(p, 102, "Font size", "font", function(by) { opt.font = between(opt.font + by, 8, 18); opt.bar = Math.max(opt.bar, opt.font + 2); });
+    setter(p, 126, "Background opacity", "back", function(by) { opt.back = between(opt.back + by * 10, 0, 100); });
+    setter(p, 150, "Title bar opacity", "head", function(by) { opt.head = between(opt.head + by * 10, 0, 100); });
+    label(p, "windows", 10, 176, 110, 18, 11, 0xA8A090, "left", "");
+    button(p, "bNew", 126, 175, 88, 18, "New window", function(t) { another(); });
+    button(p, "bDefaults", 126, 199, 88, 18, "Defaults", function(t) { defaults(); });
+    label(p, "author", 0, 224, 224, 16, 9, 0x8A8270, "center", AUTHOR);
+}
+function closeSettings() { Selection.setFocus(null); panel._visible = false; panel = undefined; }
+
+// ---------------------------------------------------------------- the welcome, once per character's saved settings
+var greeted = false; var greeting = undefined; var page = 0;
+var PAGES = [
+    {title: "Welcome to " + NAME, text: "A live damage meter for you, your group and your raid.\n\nIt starts by itself when you log in. There is nothing to run and nothing to press."},
+    {title: "Reading it", text: "Click a name to see that player's abilities, then an ability for its hits, crits and misses.\n\nMode switches between damage, healing, damage taken and deaths. < and > go through your fights."},
+    {title: "Making it yours", text: "The gear changes size, font, opacity and refresh rate, and opens more windows.\n\nExp puts the numbers in a chat link you can share. Ctrl+Alt+D hides and shows the meter."}];
+function welcome() {
+    var v = screen(); var p = root.createEmptyMovieClip("welcomePanel", 9100); greeting = p; page = 0;
+    p.createEmptyMovieClip("bg", 1); box(p.bg, 340, 196, 0x6A2018, 100); p.bg.onPress = function() { }; p.bg.useHandCursor = false;
+    p.createEmptyMovieClip("inner", 2); box(p.inner, 338, 194, 0x14120F, 100); p.inner._x = 1; p.inner._y = 1;
+    p.createEmptyMovieClip("hit", 3); box(p.hit, 338, 28, 0x2A2620, 100); p.hit._x = 1; p.hit._y = 1;
+    p.hit.onPress = function() { greeting.startDrag(false); };
+    p.hit.onRelease = function() { greeting.stopDrag(); keepInside(greeting); };
+    p.hit.onReleaseOutside = p.hit.onRelease;
+    label(p, "title", 10, 4, 320, 22, 14, 0xF0D890, "left", "");
+    var f = label(p, "body", 10, 36, 320, 102, 12, 0xE6DFD0, "left", ""); f.multiline = true; f.wordWrap = true;
+    button(p, "bSkip", 10, 144, 70, 20, "Skip", function(t) { goodbye(); });
+    label(p, "count", 130, 145, 80, 18, 11, 0xA8A090, "center", "");
+    button(p, "bNext", 260, 144, 70, 20, "Next", function(t) { if (page + 1 < PAGES.length) { turnPage(page + 1); } else { goodbye(); } });
+    label(p, "author", 10, 173, 320, 16, 10, 0x8A8270, "center", AUTHOR);
+    p._x = Math.round(v.x + (v.width - 340) / 2); p._y = Math.round(v.y + (v.height - 196) / 3); turnPage(0);
+}
+function turnPage(n) {
+    var p = greeting; page = n; p.title.text = PAGES[n].title; p.body.text = PAGES[n].text; p.count.text = (n + 1) + " / " + PAGES.length;
+    p.bSkip._visible = n + 1 < PAGES.length; p.bNext.t.text = n + 1 < PAGES.length ? "Next" : "Done";
+}
+function goodbye() { greeted = true; greeting.stopDrag(); greeting._visible = false; greeting = undefined; }       // hidden, never removed: removing a clip from its own button crashes the client
+
+// ---------------------------------------------------------------- the client's side
+function OnModuleActivated(config) {
+    var i; var k; var n; var w;
+    if (config != undefined) {
+        if (Number(config.FindEntry("DmHello", 0)) == 1) { greeted = true; }
+        n = config.FindEntry("DmName", opt.name); opt.name = n == undefined ? "" : "" + n; opt.poll = between(Number(config.FindEntry("DmRate", opt.poll)), 0, GAPS.length - 1);
+        opt.bar = between(Number(config.FindEntry("DmBar", opt.bar)), 12, 30); opt.font = between(Number(config.FindEntry("DmFont", opt.font)), 8, opt.bar - 2);
+        opt.back = between(Number(config.FindEntry("DmBack", opt.back)), 0, 100); opt.head = between(Number(config.FindEntry("DmHead", opt.head)), 0, 100);
+        n = between(Number(config.FindEntry("DmN", wins.length)), 1, MOST);
+        while (wins.length > n) { dropWindow(wins[wins.length - 1]); }
+        while (wins.length < n) { addWindow(0, 0, 300, 200, 0); }
+        for (i = 0; i < n; i++) {
+            w = wins[i]; k = i == 0 ? "" : "" + i;
+            w._x = Number(config.FindEntry("DmX" + k, w._x)); w._y = Number(config.FindEntry("DmY" + k, w._y)); w.mode = between(Number(config.FindEntry("DmM" + k, w.mode)), 0, MODES.length - 1);
+            size(w, Number(config.FindEntry("DmW" + k, w.wide)), Number(config.FindEntry("DmH" + k, w.high))); keepInside(w);
+        }
+    }
+    if (!greeted && greeting == undefined) { welcome(); }
+    changed = true;
+}
+function OnModuleDeactivated() {
+    var i; var k; var w; var a = new com.Utils.Archive();
+    if (panel != undefined) { closeSettings(); }
+    a.AddEntry("DmName", opt.name); a.AddEntry("DmRate", opt.poll); a.AddEntry("DmBar", opt.bar); a.AddEntry("DmFont", opt.font); a.AddEntry("DmBack", opt.back); a.AddEntry("DmHead", opt.head); a.AddEntry("DmN", wins.length); a.AddEntry("DmHello", greeted ? 1 : 0);
+    for (i = 0; i < wins.length; i++) {
+        w = wins[i]; k = i == 0 ? "" : "" + i;
+        a.AddEntry("DmX" + k, w._x); a.AddEntry("DmY" + k, w._y); a.AddEntry("DmW" + k, w.wide); a.AddEntry("DmH" + k, w.high); a.AddEntry("DmM" + k, w.mode);
+    }
+    return a;
+}
+var wheel = {};
+wheel.onMouseWheel = function(delta) {
+    var i; var w; var over = undefined;
+    for (i = 0; i < wins.length; i++) {
+        w = wins[i];
+        if (w._xmouse >= 0 && w._xmouse <= w.wide && w._ymouse >= 0 && w._ymouse <= w.high && (over == undefined || w.getDepth() > over.getDepth())) { over = w; }
+    }
+    if (over != undefined) { over.first += delta > 0 ? -1 : 1; show(over); }
+};
+var keys = {};
+keys.onKeyDown = function() { if (panel != undefined && Key.getCode() == 13) { Selection.setFocus(null); } };
+var place = firstPlace(); addWindow(place.x, place.y, 300, 200, 0);
+Mouse.addListener(wheel); Key.addListener(keys);
+var names = new LoadVars(); names.onData = readTable; names.load("DamageMeter.txt");
+var script = new com.GameInterface.DistributedValueBase("dps_tick"); script.SignalChanged = {Emit: tick};
+var timer = setInterval(function() { hook(); whoAmI(); draw(); }, 1000);
+this.onEnterFrame = step;
+this.onUnload = function() {
+    clearInterval(timer); script.SignalChanged = {Emit: function() { }}; Mouse.removeListener(wheel); Key.removeListener(keys);
+    if (hooked != undefined) { hooked.Disconnect(hitSeen, root); }
+};
