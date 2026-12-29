@@ -14,7 +14,8 @@
 -- dark: it writes "window: leaving" into the game's own log and switches a graphics setting back and forth. Here that line is read:
 --   arrived   the character is there: no guard, the rounds are filled in
 --   leaving   a loading screen begins: guard up, everything that could still start is emptied
---   returned  the character never left, as with a door or a respawn on the same map: after a while the rounds go on
+--   returned  the character never left, as with a door or a respawn on the same map: after a while the rounds go on. After a few of these
+--             on one map the window has the game leave out the loading screen there, so no more words come
 --   refused   the same, but the rounds only go on after another "arrived"
 --   stopped   no live numbers wanted: no guard, no rounds
 -- Without such a line nothing is started, so if any part of this fails there are no live numbers, but no chat either.
@@ -83,9 +84,10 @@ local function scripts()
 end
 -- One round. dps_tick 1 lets the window read the closed log, 0 lets it check that the log is open again. The second and third
 -- "/logcombat on" do nothing, unless one before came while the window's read or its check still held the file. After every wait comes a
--- "/logcombat", for the guard. The game counts a script as one of at most 50 until every waiting line is done, so one holds many rounds.
+-- "/logcombat", for the guard. The game counts a script as one of at most 50 until every waiting line is done, so one holds many rounds, about
+-- 50 minutes. The change to the next one takes the game about an eighth of a second.
 local ROUND = "/logcombat off\n/option dps_tick 1\n/logcombat on\n/option dps_tick 0\n/delay 10\n/logcombat on\n/delay 30\n/logcombat on\n/delay 260\n"
-local ROUNDS = 2300
+local ROUNDS = 9200
 local HEAD = "# Bloodletter damage meter: the switch of the live numbers, see basic.lua\n"
 local EMPTY = "# Bloodletter damage meter: empty while the live numbers are off\n"
 local STOP = HEAD .. "abort\n"               -- ends what an older run left waiting in its chat tab

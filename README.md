@@ -97,10 +97,10 @@ Bar colors: slashing red, piercing pink, crushing brown, fire orange, electrical
 - The log says when somebody gets a buff, but not reliably when it ends. Uptime counts each buff for as long as it normally lasts, or until the player dies. One that is removed early counts for too long.
 - Friendly guards and pets can show up too.
 - The live numbers go on a few seconds after a loading screen. Bloodletter switches itself off and on while the loading screen is up, so the screen can stay up a second or two longer.
-- After about 15 to 20 doors or respawns on the same map, fewer in long sessions, the live numbers stop until you change maps or log in again. The title then says so. The game only allows that many scripts.
+- After a few doors or respawns on the same map, the game leaves out the loading screen for the next ones there and you arrive at once. Bloodletter does this to keep counting, because the game only allows it so many scripts. On the next map the loading screens are back. If the title ever says "Stopped until next zone", change maps or log in again.
 - The display mode must be **Windowed (Fullscreen)** or **Windowed**. In plain Fullscreen the meter shows no live numbers and says so in its window.
 - Combat logging is always on while you play, and the game writes one `CombatLog-....txt` a minute. At the start of the game and at every loading screen, Bloodletter puts the old ones together into one file a day in the `CombatLogs` folder, which you can delete whenever you like. Logs you started yourself stay where they are.
-- **Update if you have an older version.** 0.9.3 usually shows no numbers at the first login after starting the game. Versions before that could send lines like `/logcombat on` to other players as chat during loading screens, and somebody was muted for it.
+- **Update if you have an older version.** 0.9.4 stops counting when you talk to an NPC, until you change maps, and the game freezes for about two seconds at the start and end of each talk. 0.9.3 does the same and usually shows no numbers at the first login after starting the game. Versions before that could send lines like `/logcombat on` to other players as chat during loading screens, and somebody was muted for it.
 - `/logcombat` prints nothing in chat any more, and chat history goes back about 13 minutes.
 - If your chat shows empty lines with only a time, switch off **Show timestamp** for that chat tab. Every switch of the log takes an empty line, which you cannot see otherwise.
 
@@ -122,7 +122,7 @@ The code is in [`src`](src).
 
 This is an early version. In tests, its totals matched real combat logs exactly. In the real client it counted a simulated raid of 4,800 log lines without a single wrong number, and the game kept running at 60 frames a second. With the computer busy with other work at the same time, it missed 0.6 percent of the damage.
 
-The switch for loading screens came with 0.9.3. In the world it has been tested on a private test server with logins, doors and fights, and 0.9.4 also on the official server with a first login and two trips to another map. Respawns were only tested with played loading screens. Please report anything odd in the [issues](https://github.com/Dwordis/Bloodletter/issues) or on Discord.
+The switch for loading screens came with 0.9.3. On a private test server, 18 doors in a row on one map and two trips to another map were tested. On the official server, 0.9.5 was tested with a first login, talks with NPCs, a loading screen on the same map and four trips to another map. Please report anything odd in the [issues](https://github.com/Dwordis/Bloodletter/issues) or on Discord.
 
 ## Author
 

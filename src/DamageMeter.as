@@ -566,8 +566,9 @@ var fadeIn = new com.GameInterface.DistributedValueBase("SplashScreenFadeInTime"
 // In real fullscreen (0) nothing is drawn while the player is in another program, so basic.lua could not run when a teleport comes then.
 function windowed() { return Number(display.GetValue()) != 0; }
 function bit(m, b) { return Math.floor(m / b) % 2 == 1; }
+function note(what) { com.GameInterface.LogBase.Print(5, "Bloodletter", what); }       // a line in the game's own log, to see afterwards what happened
 function relay(what) {
-    words += 1; com.GameInterface.LogBase.Print(5, "Bloodletter", "window: " + what + " " + words);
+    words += 1; note("window: " + what + " " + words);
     var was = Number(aa.GetValue()); aa.SetValue(was == 0 ? 1 : 0); aa.SetValue(was);
 }
 function arrived() {             // from auto_login and auto_teleport, so the character is there. The rounds start 8 s later
@@ -578,23 +579,39 @@ function arrived() {             // from auto_login and auto_teleport, so the ch
 function enter() {
     bodies = []; blows = []; owed = []; stray = {}; aimed = undefined; heldBody = undefined; aimId = 0; aim = "";
     var held = state != "" || words == 0; stateAt = ms(); if (state != "back") { used = 5; }
-    if (windowed() && localSplash.GetValue() != false) { state = "live"; relay("arrived"); return; }
+    if (windowed()) { state = "live"; relay("arrived"); return; }
     state = "off"; if (held && ms() - drawnAt < 1000) { relay("stopped"); }
 }
+// The client takes the 1 away while the player talks to somebody (16) and while the interface is hidden (128). The character is still there then, the
+// script's lines are obeyed as ever and no loading screen will come to start the rounds again: they just go on.
+function present(m) { return bit(m, 1) || bit(m, 16) || bit(m, 128); }
 function modeChanged() {         // 1 the character is there, 32 a loading screen is up, 64 logging out: there the client drops all scripts itself
-    var m = Number(mode.GetValue()); var there = bit(m, 1); var screenUp = bit(m, 32);
-    var leaves = (screenUp && !bit(lastMode, 32)) || (!there && bit(lastMode, 1)); lastMode = m;      // the last screen may still be up when the script starts
+    var m = Number(mode.GetValue()); var there = present(m); var screenUp = bit(m, 32);
+    var leaves = (screenUp && !bit(lastMode, 32)) || (!there && present(lastMode));      // the last screen may still be up when the script starts
+    if (bit(m, 16) && !bit(lastMode, 16)) { note("talking"); } if (bit(m, 128) && !bit(lastMode, 128)) { note("interface hidden"); } if (bit(m, 64) && !bit(lastMode, 64)) { note("logging out"); }
+    lastMode = m; if (leaves || bit(m, 64)) { doorScreens(true); }
     if (bit(m, 64)) { state = ""; entered = false; return; }
     if ((state == "live" || state == "back") && leaves) { state = there ? "away" : "gone"; stateAt = ms(); relay("leaving"); return; }
+    if (state == "gone" && there && ms() - stateAt < 200) { state = "back"; relay("returned"); return; }      // "/reloadui" takes the 1 away and gives it back at once, no map loads that fast
     if (state == "gone") { if (there) { entered = true; enter(); } return; }        // a new map, and the screen still hides it
     if (state != "away") { return; }
     if (!there) { state = "gone"; return; }
     if (!screenUp) { stayed(); }
 }
-// The client allows 50 scripts until all their lines are done, and the rounds never are: every door takes some. A new map starts from none.
+// A teleport on the same map only moves the character: the client never unloads it, so there no line can go out as chat. The loading screen it
+// shows is a picture, and a setting of the character that no window of the game offers. After a few of them on one map the client is told to
+// leave it out, because each one costs scripts, see stayed(). The setting is put back before the next map and before the client saves it.
+var bare = false;
+function doorScreens(on) {
+    if (on != bare || (!on && !localSplash.GetValue())) { return; }      // a player who has them turned off keeps them off
+    bare = !on; localSplash.SetValue(on); note("door screens " + (localSplash.GetValue() ? "on" : "off"));
+}
+// The client allows 50 scripts until all their lines are done, and the rounds never are: every loading screen on the same map takes some, and
+// so does every 9200th round. A new map starts from none.
 function stayed() {
     stateAt = ms(); var hidden = Number(fadeIn.GetValue()) >= 1 || Number(fadeOut.GetValue()) == 0; used += hidden ? 2 : 4;
     if (used > 44) { state = "full"; return; }
+    if (used > 20) { doorScreens(false); }
     state = "back"; relay(hidden ? "returned" : "refused");      // "refused": the script may not have met the guard yet, so it has to wait there
 }
 
@@ -620,7 +637,7 @@ function due(now) { var g = gap(now); return g <= 300 || now - askedAt + lag >= 
 function tick() {                // the log is closed until this returns
     var v = Number(script.GetValue()); if (v == 0) { check(); return; } if (v == 2) { showAll(); return; } if (v == 5) { arrived(); return; }
     var now = ms(); beat = now; rounds += 1;
-    if (state == "" || state == "back") { state = "live"; } if (rounds % 2300 == 0) { used += 1; } if (state == "live" && !windowed()) { state = "off"; relay("leaving"); return; }
+    if (state == "" || state == "back") { state = "live"; } if (rounds % 9200 == 0) { used += 1; } if (state == "live" && !windowed()) { state = "off"; doorScreens(true); relay("leaving"); return; }
     if (opened != "") {
         if (files.length == 0 || files[files.length - 1].name != opened) { files.push({name: opened, pos: 0, tries: 0}); if (files.length > 60) { files.shift(); } }
         if (files.length == 1 && asking == undefined && due(now) && files[0].pos < LIVE_MAX && patience(files[0].pos) <= 48) { ask(true, now); probe = true; letGo(patience(files[0].pos)); }
@@ -1149,6 +1166,7 @@ function OnModuleActivated(config) {
     if (config != undefined) {
         if (Number(config.FindEntry("DmHello", 0)) == 1) { greeted = true; }
         hidden = Number(config.FindEntry("DmHide", 0)) == 1;
+        if (!bare && Number(config.FindEntry("DmDoors", 0)) == 1 && !localSplash.GetValue()) { localSplash.SetValue(true); }      // the game ended before doorScreens could put it back
         n = config.FindEntry("DmName", opt.name); opt.name = n == undefined ? "" : "" + n; opt.poll = between(Number(config.FindEntry("DmEvery", [3, 8, 12, 20, 40][between(Number(config.FindEntry("DmRate", 0)), 0, 4)])), FASTEST, SLOWEST);      // DmRate: version 0.9.0
         opt.bar = between(Number(config.FindEntry("DmBar", opt.bar)), 12, 30); opt.font = between(Number(config.FindEntry("DmFont", opt.font)), 8, opt.bar - 2);
         opt.back = between(Number(config.FindEntry("DmBack", opt.back)), 0, 100); opt.head = between(Number(config.FindEntry("DmHead", opt.head)), 0, 100);
@@ -1168,7 +1186,7 @@ function OnModuleActivated(config) {
 function OnModuleDeactivated() {
     var i; var k; var w; var a = new com.Utils.Archive();
     if (panel != undefined) { closeSettings(); }
-    a.AddEntry("DmName", opt.name); a.AddEntry("DmEvery", opt.poll); a.AddEntry("DmBar", opt.bar); a.AddEntry("DmFont", opt.font); a.AddEntry("DmBack", opt.back); a.AddEntry("DmHead", opt.head); a.AddEntry("DmN", wins.length); a.AddEntry("DmHello", greeted ? 1 : 0); a.AddEntry("DmHide", hidden ? 1 : 0);
+    a.AddEntry("DmDoors", bare || localSplash.GetValue() ? 1 : 0); a.AddEntry("DmName", opt.name); a.AddEntry("DmEvery", opt.poll); a.AddEntry("DmBar", opt.bar); a.AddEntry("DmFont", opt.font); a.AddEntry("DmBack", opt.back); a.AddEntry("DmHead", opt.head); a.AddEntry("DmN", wins.length); a.AddEntry("DmHello", greeted ? 1 : 0); a.AddEntry("DmHide", hidden ? 1 : 0);
     for (i = 0; i < wins.length; i++) {
         w = wins[i]; k = i == 0 ? "" : "" + i;
         a.AddEntry("DmX" + k, w._x); a.AddEntry("DmY" + k, w._y); a.AddEntry("DmW" + k, w.wide); a.AddEntry("DmH" + k, w.high); a.AddEntry("DmM" + k, w.mode);
@@ -1194,6 +1212,6 @@ var script = new com.GameInterface.DistributedValueBase("dps_tick"); script.Sign
 var timer = setInterval(function() { hook(); whoAmI(); draw(); }, 1000);
 this.onEnterFrame = step;
 this.onUnload = function() {
-    clearInterval(timer); script.SignalChanged = {Emit: function() { }}; mode.SignalChanged = {Emit: function() { }}; Mouse.removeListener(wheel); Key.removeListener(keys);
+    doorScreens(true); clearInterval(timer); script.SignalChanged = {Emit: function() { }}; mode.SignalChanged = {Emit: function() { }}; Mouse.removeListener(wheel); Key.removeListener(keys);
     if (hooked != undefined) { hooked.Disconnect(hitSeen, root); }
 };
