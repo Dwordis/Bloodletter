@@ -900,6 +900,54 @@ function keepInside(mc) {
     var v = screen();
     mc._x = Math.round(Math.max(v.x, Math.min(mc._x, v.x + v.width - 60))); mc._y = Math.round(Math.max(v.y, Math.min(mc._y, v.y + v.height - 40)));
 }
+// The game's window can be smaller than the last time, or change its size while playing. So each of the meter's windows remembers where the player put it
+// and how big the screen was then. On a screen of another size it stays as far from the nearer edges as it was and is always completely visible, and
+// back on the old size it is where it was. Where the player drags a window to on this screen is left alone, as long as a part of it can be grabbed.
+var seenW = 0; var seenH = 0;    // the screen that the windows are placed for
+function allIn(mc, wide, high) {
+    var v = screen();
+    mc._x = Math.round(Math.max(v.x, Math.min(mc._x, v.x + v.width - wide))); mc._y = Math.round(Math.max(v.y, Math.min(mc._y, v.y + v.height - high)));
+}
+function mark(w) {               // has the player moved or resized it since it was placed?
+    if (w.at != undefined && Math.abs(w._x - w.putX) < 0.6 && Math.abs(w._y - w.putY) < 0.6 && w.wide == w.putW && w.high == w.putH) { return; }
+    w.at = {x: w._x, y: w._y, wide: w.wide, high: w.high, sw: seenW, sh: seenH}; placed(w);
+}
+function placed(w) { w.putX = w._x; w.putY = w._y; w.putW = w.wide; w.putH = w.high; }
+function along(x, was, now, screenWas, screenNow) { var rest = screenWas - x - was; return screenWas > 0 && x > rest ? screenNow - rest - now : x; }      // nearer to the far edge: keeps the distance to that one
+function seat(w, wide, high) {   // wide, high: the screen it was put there on
+    var a = w.at; var v = screen(); size(w, a.wide, a.high); w._x = a.x; w._y = a.y;
+    if (a.sw == v.width && a.sh == v.height) { keepInside(w); }
+    else { w._x = along(a.x, a.wide, w.wide, wide, v.width); w._y = along(a.y, a.high, w.high, high, v.height); allIn(w, w.wide, w.high); }
+}
+function onTop(i, x, y) { for (var j = 0; j < i; j++) { if (Math.abs(x - wins[j]._x) < 60 && Math.abs(y - wins[j]._y) < BAR) { return true; } } return false; }
+function apart(i) {              // two windows would lie on each other, so one could not be seen: beside, above or below the other one
+    var w = wins[i]; var v = screen(); var j; var k; var o; var x; var y;
+    for (j = 0; j < i && onTop(i, w._x, w._y); j++) {
+        o = wins[j];
+        for (k = 0; k < 4; k++) {
+            x = k == 0 ? o._x - w.wide - 4 : k == 1 ? o._x + o.wide + 4 : o._x; y = k == 2 ? o._y - w.high - 4 : k == 3 ? o._y + o.high + 4 : o._y;
+            if (x >= 0 && y >= 0 && x + w.wide <= v.width && y + w.high <= v.height && !onTop(i, x, y)) { w._x = x; w._y = y; break; }
+        }
+    }
+}
+function seatAll() {
+    var i; var a; var v = screen(); var wide = v.width; var high = v.height; var bigger = false; var same;
+    // Settings of versions up to 0.9.6 do not say how big the screen was. A window that no version would have left there was put there on a bigger one.
+    for (i = 0; i < wins.length; i++) { a = wins[i].at; if (a.sw == 0 && (a.x > v.width - 60 || a.y > v.height - 40)) { bigger = true; } }
+    for (i = 0; i < wins.length; i++) { a = wins[i].at; if (a.sw == 0 && bigger) { wide = Math.max(wide, a.x + a.wide); high = Math.max(high, a.y + a.high); } }
+    for (i = 0; i < wins.length; i++) {
+        a = wins[i].at; same = a.sw == v.width && a.sh == v.height; seat(wins[i], a.sw == 0 ? wide : a.sw, a.sw == 0 ? high : a.sh);
+        if (a.sw == 0 && !bigger) { wins[i].at = undefined; mark(wins[i]); } else if (!same) { apart(i); }
+        placed(wins[i]);
+    }
+}
+function watchScreen() {
+    var i; var v = screen(); if ((v.width == seenW && v.height == seenH) || v.width < 200 || v.height < 200) { return; }
+    for (i = 0; i < wins.length; i++) { mark(wins[i]); }
+    seenW = v.width; seenH = v.height; closeMenu();
+    seatAll();
+    if (panel != undefined) { allIn(panel, 224, 244); } if (greeting != undefined) { allIn(greeting, 340, 222); }
+}
 function raise(w) { if (front != undefined && w.getDepth() < front.getDepth()) { w.swapDepths(front); } front = w; }     // the front window has the highest depth
 
 // ---------------------------------------------------------------- the rows of a window
@@ -982,7 +1030,7 @@ function style(w) {
 function dress() { for (var i = 0; i < wins.length; i++) { style(wins[i]); show(wins[i]); } }
 function addWindow(x, y, wide, high, mode) {
     var w = spare.length > 0 ? spare.pop() : makeWindow();
-    w._x = x; w._y = y; w.mode = mode; w.sel = 0; home(w); w._visible = true;
+    w._x = x; w._y = y; w.mode = mode; w.sel = 0; w.at = undefined; home(w); w._visible = true;
     wins.push(w); size(w, wide, high); keepInside(w); raise(w);
     return w;
 }
@@ -1125,8 +1173,9 @@ function hideAll() {
     com.GameInterface.UtilsBase.PrintChatText(NAME + " is hidden and still counting. Type /bloodletter to show it.");
 }
 function showAll() {
+    var i; var w; watchScreen();
+    for (i = 0; i < wins.length; i++) { w = wins[i]; w._visible = true; if (hidden) { keepInside(w); } else { allIn(w, w.wide, w.high); } }      // typed although they are shown: somebody is looking for them
     hidden = false;
-    for (var i = 0; i < wins.length; i++) { wins[i]._visible = true; keepInside(wins[i]); }
     draw();
 }
 function closeSettings() { Selection.setFocus(null); panel._visible = false; panel = undefined; }
@@ -1181,7 +1230,7 @@ function own() {
     wake(kept.GetValue());
 }
 function wake(config) {
-    var i; var k; var n; var w;
+    var i; var k; var n; var w; watchScreen();
     if (config != undefined) {
         if (Number(config.FindEntry("DmHello", 0)) == 1) { greeted = true; }
         // The game has an unfinished meter for its developers on Ctrl+Alt+D. The list of versions up to 0.9.5 kept it closed, so it may be saved as open
@@ -1197,9 +1246,10 @@ function wake(config) {
         while (wins.length < n) { addWindow(0, 0, 300, 200, 0); }
         for (i = 0; i < n; i++) {
             w = wins[i]; k = i == 0 ? "" : "" + i;
-            w._x = Number(config.FindEntry("DmX" + k, w._x)); w._y = Number(config.FindEntry("DmY" + k, w._y)); w.mode = between(Number(config.FindEntry("DmM" + k, w.mode)), 0, MODES.length - 1);
-            size(w, Number(config.FindEntry("DmW" + k, w.wide)), Number(config.FindEntry("DmH" + k, w.high))); keepInside(w);
+            w.at = {x: Number(config.FindEntry("DmX" + k, w._x)), y: Number(config.FindEntry("DmY" + k, w._y)), wide: Number(config.FindEntry("DmW" + k, w.wide)), high: Number(config.FindEntry("DmH" + k, w.high)),
+                sw: Number(config.FindEntry("DmSW" + k, 0)), sh: Number(config.FindEntry("DmSH" + k, 0))}; w.mode = between(Number(config.FindEntry("DmM" + k, w.mode)), 0, MODES.length - 1);
         }
+        seatAll();
     }
     if (!greeted && greeting == undefined) { welcome(); }
     for (i = 0; i < wins.length; i++) { wins[i]._visible = !hidden; }
@@ -1207,11 +1257,11 @@ function wake(config) {
 }
 function savedAs() {
     var i; var k; var w; var a = new com.Utils.Archive();
-    if (panel != undefined) { closeSettings(); }
+    if (panel != undefined) { closeSettings(); } watchScreen();
     a.AddEntry("DmDoors", bare || localSplash.GetValue() ? 1 : 0); a.AddEntry("DmName", opt.name); a.AddEntry("DmEvery", opt.poll); a.AddEntry("DmBar", opt.bar); a.AddEntry("DmFont", opt.font); a.AddEntry("DmBack", opt.back); a.AddEntry("DmHead", opt.head); a.AddEntry("DmN", wins.length); a.AddEntry("DmHello", greeted ? 1 : 0); a.AddEntry("DmDev", 1); a.AddEntry("DmHide", hidden ? 1 : 0);
     for (i = 0; i < wins.length; i++) {
         w = wins[i]; k = i == 0 ? "" : "" + i;
-        a.AddEntry("DmX" + k, w._x); a.AddEntry("DmY" + k, w._y); a.AddEntry("DmW" + k, w.wide); a.AddEntry("DmH" + k, w.high); a.AddEntry("DmM" + k, w.mode);
+        mark(w); a.AddEntry("DmX" + k, w.at.x); a.AddEntry("DmY" + k, w.at.y); a.AddEntry("DmW" + k, w.at.wide); a.AddEntry("DmH" + k, w.at.high); a.AddEntry("DmSW" + k, w.at.sw); a.AddEntry("DmSH" + k, w.at.sh); a.AddEntry("DmM" + k, w.mode);
     }
     return a;
 }
@@ -1226,12 +1276,12 @@ wheel.onMouseWheel = function(delta) {
 };
 var keys = {};
 keys.onKeyDown = function() { if (panel != undefined && Key.getCode() == 13) { Selection.setFocus(null); } };
-var place = firstPlace(); addWindow(place.x, place.y, 300, 200, 0); wins[0]._visible = false;      // until its settings are read. Not the whole movie: the client plays no frames of a hidden one
+watchScreen(); var place = firstPlace(); addWindow(place.x, place.y, 300, 200, 0); wins[0]._visible = false;      // until its settings are read. Not the whole movie: the client plays no frames of a hidden one
 wheel.onMouseDown = clicked;
 Mouse.addListener(wheel); Key.addListener(keys);
 var names = new LoadVars(); names.onData = readTable; names.load("DamageMeter.txt");
 var script = new com.GameInterface.DistributedValueBase("dps_tick"); script.SignalChanged = {Emit: tick}; mode.SignalChanged = {Emit: function() { modeChanged(); own(); }};
-var timer = setInterval(function() { hook(); whoAmI(); draw(); }, 1000);
+var timer = setInterval(function() { watchScreen(); hook(); whoAmI(); draw(); }, 1000);
 this.onEnterFrame = step;
 this.onUnload = function() {
     doorScreens(true); clearInterval(timer); script.SignalChanged = {Emit: function() { }}; mode.SignalChanged = {Emit: function() { }}; Mouse.removeListener(wheel); Key.removeListener(keys);
