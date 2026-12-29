@@ -61,17 +61,24 @@ end
 -- and runs first. The last picture of a loading screen takes 5 seconds to fade, and until then the game shows no new one, so without a
 -- warning the character can be gone again. For that long only names of script files follow, which this file can empty.
 -- The wait at the start is needed: the first lines of a script run where it was started, and that may be in the drawing of a frame.
-local START = "# Bloodletter damage meter: starts the live numbers\n/delay 200\n/option dps_tick 5\n/option dps_tick 0\n/delay 500\n/bloodletteron\n/delay 7500\n/bloodletterloop\n"
+-- The game only starts to load the window when the character is there, so at the first login the window may miss the first call. The login
+-- therefore calls again a few times, with a script file that is emptied as soon as the window has answered. Later on the window is there.
+local FIRST = "# Bloodletter damage meter: starts the live numbers\n/delay 200\n/option dps_tick 5\n/option dps_tick 0\n/delay 500\n/bloodletteron\n"
+local START = FIRST .. "/delay 7500\n/bloodletterloop\n"
+local CALLS = {300, 500, 500, 700, 1000, 1000, 1500}
+local LOGIN = FIRST; for _, wait in ipairs(CALLS) do LOGIN = LOGIN .. "/delay " .. wait .. "\n/bloodlettercall\n" end
+LOGIN = LOGIN .. "/delay 2000\n/bloodletterloop\n"
 local function scripts()
     for _, name in ipairs{"auto_login", "auto_teleport"} do
-        local path = "Scripts/" .. name; local there = read(path) or ""; local others = there
-        local a, b = others:find(START, 1, true); if a then others = others:sub(1, a - 1) .. others:sub(b + 1) end
+        local path = "Scripts/" .. name; local there = read(path) or ""; local others = there; local a, b
+        for _, ours in ipairs{LOGIN, START} do a, b = others:find(ours, 1, true); if a then others = others:sub(1, a - 1) .. others:sub(b + 1) end end
         while true do                        -- the rounds of versions up to 0.9.2: they end with a line that starts them again
             a = others:find("# Bloodletter damage meter", 1, true); if not a then break end
             _, b = others:find("\n/bloodletterloop\r?\n?", a); others = others:sub(1, a - 1) .. (b and others:sub(b + 1) or "")
         end
         others = others:gsub("%s+$", ""); if others ~= "" then others = others .. "\n" end
-        if others .. START ~= there then write(path, others .. START) end
+        local ours = name == "auto_login" and LOGIN or START
+        if others .. ours ~= there then write(path, others .. ours) end
     end
 end
 -- One round. dps_tick 1 lets the window read the closed log, 0 lets it check that the log is open again. The second and third
@@ -84,8 +91,10 @@ local EMPTY = "# Bloodletter damage meter: empty while the live numbers are off\
 local STOP = HEAD .. "abort\n"               -- ends what an older run left waiting in its chat tab
 local GUARD = HEAD .. "/delay 1500\n/bloodletterback\n"
 local LOOP = HEAD .. ROUND:rep(ROUNDS) .. "/bloodletterloop\n"
-local function put(guard, loop, back, start)
-    local files = {logcombat = guard, bloodletterloop = loop or EMPTY, bloodletterback = back or STOP, bloodletterstart = start or STOP}
+local CALL = HEAD .. "/option dps_tick 5\n/option dps_tick 0\n"          -- only from the start of the game to the window's first answer
+local ON = "# Bloodletter damage meter: a loading screen is over\n/option MaxChatScrollbackSize 5000\n/logcombat on\n"
+local function put(guard, loop, back, start, call)
+    local files = {logcombat = guard, bloodletterloop = loop or EMPTY, bloodletterback = back or STOP, bloodletterstart = start or STOP, bloodlettercall = call or EMPTY, bloodletteron = guard and EMPTY or ON}
     for name, text in pairs(files) do write("Scripts/" .. name, text) end
     if not guard then os.remove("Scripts/logcombat") end
     for name, text in pairs(files) do if read("Scripts/" .. name) ~= text then return false end end
@@ -109,6 +118,7 @@ local function switch()                      -- the window's newest word, if the
         -- after the wait is again one that the guard of such a teleport stops.
         if not put(nil, LOOP, HEAD .. "/delay 5500\n/logcombat on\n/option MaxChatScrollbackSize 5000\n") then put() end
     elseif word == "refused" then put(GUARD, nil, HEAD .. "/delay 7500\n/bloodletterstart\n", HEAD .. "/option dps_tick 5\n/option dps_tick 0\n/delay 500\n/bloodletteron\n")
+    elseif word == "start" then put(nil, nil, nil, nil, CALL)
     else put() end
     return word
 end

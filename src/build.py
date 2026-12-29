@@ -64,7 +64,7 @@ if __name__ == '__main__':
     head = '# Bloodletter damage meter: %s\n'
     put('Scripts/bloodletter', head % 'shows it when it is hidden' + '/option dps_tick 2\n/option dps_tick 0\n')
     put('Scripts/bloodletteron', head % 'a loading screen is over' + '/option MaxChatScrollbackSize 5000\n/logcombat on\n')
-    for name in ('bloodletterloop', 'bloodletterback', 'bloodletterstart'): put('Scripts/' + name, head % 'empty while the live numbers are off')
+    for name in ('bloodletterloop', 'bloodletterback', 'bloodletterstart', 'bloodlettercall'): put('Scripts/' + name, head % 'empty while the live numbers are off')
     # The export page's links run this with a channel, a title and up to ten rows. A script's line is the only way a link gets into a
     # channel whole: what is typed or pasted is escaped.
     put('Scripts/bloodlettershare', '# Bloodletter damage meter: sends an exported page to a chat channel\n/%1 <a href="text://<font color=#ffcc00>%2</font><br>' + ''.join('<br>%%%d' % n for n in range(3, 13)) + '">[Bloodletter: %2]</a>\n')

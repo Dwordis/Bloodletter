@@ -571,11 +571,13 @@ function relay(what) {
     var was = Number(aa.GetValue()); aa.SetValue(was == 0 ? 1 : 0); aa.SetValue(was);
 }
 function arrived() {             // from auto_login and auto_teleport, so the character is there. The rounds start 8 s later
-    if (entered) { entered = false; return; } enter();
+    if (entered) { entered = false; return; }
+    if (state == "live" || (state == "off" && ms() - stateAt < 9000)) { return; }      // the login calls several times, because this window may still be loading
+    var login = state == ""; enter(); if (login) { used += 7; }      // those calls are scripts too
 }
 function enter() {
     bodies = []; blows = []; owed = []; stray = {}; aimed = undefined; heldBody = undefined; aimId = 0; aim = "";
-    var held = state != ""; stateAt = ms(); if (state != "back") { used = 5; }
+    var held = state != "" || words == 0; stateAt = ms(); if (state != "back") { used = 5; }
     if (windowed() && localSplash.GetValue() != false) { state = "live"; relay("arrived"); return; }
     state = "off"; if (held && ms() - drawnAt < 1000) { relay("stopped"); }
 }
