@@ -49,23 +49,34 @@ Log in with a character and the meter is on the right side of the screen. The fi
 
 Windows only asks to replace files if you had an older version of Bloodletter. If you never had it, another mod uses the same file. Say no, because the two have to be merged by hand.
 
+### The meter does not show up?
+
+1. `basic.lua` must be right next to `AgeOfConan.exe`. "Extract all" makes a folder named `Bloodletter`: what is **in** it belongs into the game folder, not the folder itself.
+2. If you copied the files while the game was open, close it and start it again.
+3. Type `/bloodletter` in the chat. That loads the meter if it is not there, and shows it if it was closed with its x.
+
+To find the game folder, right-click the game's shortcut and choose **Open file location**, or in Steam: **Manage**, **Browse local files**.
+
 **Updating:** drag the new files in and replace the old ones.
 
-**Removing:** delete the files you copied, including `basic.lua` and the `Gui` folder in the game folder. In the `Scripts` folder, delete `bloodletterstate`, `auto_login`, `auto_teleport` and, if it is there, `logcombat` too, which Bloodletter makes while the game runs. If your UI has its own lines in them, delete only from the first line that starts with `# Bloodletter damage meter` to the end. If `Data\Gui\Customized` has a file `Modules-before-Bloodletter.xml`, that is your custom UI's own list: delete `Modules.xml` there and give this one its name.
+**Removing:** delete the files you copied, including `basic.lua` and the `Gui` folder in the game folder. In the `Scripts` folder, delete `bloodletterstate`, `auto_login`, `auto_teleport` and, if it is there, `logcombat` too, which Bloodletter makes while the game runs. If your UI has its own lines in them, delete only from the first line that starts with `# Bloodletter damage meter` to the end.
 
 ## Compatibility
 
 Bloodletter keeps its files away from the `Data\Gui\Customized` folder that custom UIs use, so you can install the two in any order.
 
+A custom UI can bring its own list of windows (`Data\Gui\Customized\Modules.xml`). Bloodletter is not in that list and does not change it: the game loads the meter on its own when a character logs in. So your UI and the meter are both there from the first start on, and every window of your UI stays as its author made it.
+
 | UI or program | Works | Good to know |
 | --- | --- | --- |
 | Default UI | Yes | Nothing to do. |
+| Funcom's own launcher | Should, not tested | The Steam version, which is tested, starts through the same Funcom patcher with the same game files, and none of Bloodletter's files are on the patcher's list. |
 | [GigaUI](https://github.com/BooroH/GigaUI) 3.0.0 | Yes | You can update or remove GigaUI without touching Bloodletter. GigaUI's analyzer reads the game's combat logs, and with Bloodletter running each of those covers only one minute. |
 | StrangeUI (June 2019) | Yes | StrangeUI's own login script is kept. If you use its `Aoc.exe` for extras such as the Flash castbars, they show up from the second game start after you install or change something. While one of StrangeUI's raid timer scripts runs, the meter pauses until the timer ends. |
 | [AoC Insight](https://forums.funcom.com/t/aoc-insight-real-time-damage-dps-overlay/291528) 2026.3 | Yes | You do not need to type `/logcombat on`, because Bloodletter keeps logging on. If you start AoC Insight while you are already playing, it only picks up the last minute at most. |
-| Other custom UIs | Should, not tested | If the UI brings its own list of windows (`Data\Gui\Customized\Modules.xml`), Bloodletter adds its one entry when the game starts, and the meter shows up from the next start on. |
+| Other custom UIs | Should, not tested | Also UIs with their own list of windows, or with a program that writes that list again before every start. Tested with one such list from StrangeUI's download. |
 
-GigaUI and StrangeUI were tested with their real files, installed before and after Bloodletter, at the game's login screen. Their own programs were not run: the test repeats what they do to the game's files.
+GigaUI and StrangeUI were tested with their real files: installed before and after Bloodletter at the game's login screen, and with a character in the world. Their own programs were not run: the test repeats what they do to the game's files.
 
 AoC Insight was not run either. A stand-in that reads the combat log the same way ran next to Bloodletter in a simulated raid, and neither of them missed a line.
 
@@ -100,7 +111,7 @@ Bar colors: slashing red, piercing pink, crushing brown, fire orange, electrical
 - After a few doors or respawns on the same map, the game leaves out the loading screen for the next ones there and you arrive at once. Bloodletter does this to keep counting, because the game only allows it so many scripts. On the next map the loading screens are back. If the title ever says "Stopped until next zone", change maps or log in again.
 - The display mode must be **Windowed (Fullscreen)** or **Windowed**. In plain Fullscreen the meter shows no live numbers and says so in its window.
 - Combat logging is always on while you play, and the game writes one `CombatLog-....txt` a minute. At the start of the game and at every loading screen, Bloodletter puts the old ones together into one file a day in the `CombatLogs` folder, which you can delete whenever you like. Logs you started yourself stay where they are.
-- **Update if you have an older version.** 0.9.4 stops counting when you talk to an NPC, until you change maps, and the game freezes for about two seconds at the start and end of each talk. 0.9.3 does the same and usually shows no numbers at the first login after starting the game. Versions before that could send lines like `/logcombat on` to other players as chat during loading screens, and somebody was muted for it.
+- **Update if you have an older version.** Up to 0.9.5, changing maps again within a few seconds of arriving can send lines like `/option dps_tick 5` to other players as chat, and the window never shows up next to some custom UIs. 0.9.4 stops counting when you talk to an NPC, until you change maps, and the game freezes for about two seconds at the start and end of each talk. 0.9.3 does the same and usually shows no numbers at the first login after starting the game. Versions before that could send lines like `/logcombat on` to other players as chat during loading screens, and somebody was muted for it.
 - `/logcombat` prints nothing in chat any more, and chat history goes back about 13 minutes.
 - If your chat shows empty lines with only a time, switch off **Show timestamp** for that chat tab. Every switch of the log takes an empty line, which you cannot see otherwise.
 
@@ -114,7 +125,7 @@ On a loading screen the game knows no commands and would send the script's lines
 2. The game then runs `basic.lua` again. This reads the line and creates a script file named `logcombat`. The game prefers a script file over a command of the same name, so the next `/logcombat` ends the script instead of doing anything else.
 3. After the loading screen the same happens the other way round, and the rounds start again. If any step fails, they do not start.
 
-`basic.lua` also adds the meter to a custom UI's list of windows if there is one, keeps the two chat scripts up to date, tidies the old logs, and then loads the game's own script of that name. Bloodletter uses the game's own support for custom windows and scripts, does not change the game's program, and sends nothing anywhere unless you export.
+The script that runs at login loads the meter's window with the game's own chat command `/loadclip`, so the meter is in no list of windows and cannot get in the way of another addon there. `basic.lua` also keeps the two chat scripts up to date, tidies the old logs, and then loads the game's own script of that name. Bloodletter uses the game's own support for custom windows and scripts, does not change the game's program, and sends nothing anywhere unless you export.
 
 The code is in [`src`](src).
 

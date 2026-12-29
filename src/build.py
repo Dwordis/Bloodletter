@@ -1,7 +1,7 @@
 """Builds the drop-in files in out/: python build.py <game folder with the client's own data>
 Needs Pillow, and the game's art in data/ (see README.md in this folder).
 DamageMeter.swf (DamageMeter.as plus the ability icons and class symbols), DamageMeter.txt (which icon and which classes belong
-to an ability), the chat scripts, the two text pages, the two settings lists and the startup script."""
+to an ability), the chat scripts, the two text pages, the list of settings and the startup script."""
 import json, os, re, shutil, struct, sys, zlib
 from PIL import Image, ImageChops
 os.chdir(os.path.dirname(os.path.abspath(__file__))); sys.path[:0] = ['.']
@@ -62,25 +62,19 @@ if __name__ == '__main__':
     t = put(flash + 'DamageMeter.txt', '\n'.join(rows[k] for k in sorted(rows)) + '\n')
     # The rounds, the switch and the lines in auto_login and auto_teleport are made by basic.lua, on the player's computer.
     head = '# Bloodletter damage meter: %s\n'
-    put('Scripts/bloodletter', head % 'shows it when it is hidden' + '/option dps_tick 2\n/option dps_tick 0\n')
+    put('Scripts/bloodletter', head % 'shows it when it is hidden' + '/loadclip DamageMeter.swf\n/option dps_tick 2\n/option dps_tick 0\n')
     put('Scripts/bloodletteron', head % 'a loading screen is over' + '/option MaxChatScrollbackSize 5000\n/logcombat on\n')
-    for name in ('bloodletterloop', 'bloodletterback', 'bloodletterstart', 'bloodlettercall'): put('Scripts/' + name, head % 'empty while the live numbers are off')
+    for name in ('bloodletterloop', 'bloodletterback', 'bloodletterstart', 'bloodletterload', 'bloodlettercall'): put('Scripts/' + name, head % 'empty while the live numbers are off')
     # The export page's links run this with a channel, a title and up to ten rows. A script's line is the only way a link gets into a
     # channel whole: what is typed or pasted is escaped.
     put('Scripts/bloodlettershare', '# Bloodletter damage meter: sends an exported page to a chat channel\n/%1 <a href="text://<font color=#ffcc00>%2</font><br>' + ''.join('<br>%%%d' % n for n in range(3, 13)) + '">[Bloodletter: %2]</a>\n')
     put('Scripts/stopbloodletter', head % 'stops the live numbers until the next loading screen' + 'abort\n')
-    # The client's graphics start with require "basic", which looks in the game folder first. This one adds the window to a custom
-    # UI's own list, tidies the logs and loads the client's own.
+    # The client's graphics start with require "basic", which looks in the game folder first. This one makes
+    # the scripts, tidies the logs and loads the client's own. The window is in no list of windows: the login script loads it.
     put('basic.lua', open('basic.lua', encoding='utf8').read())
     put('CombatLogs/README.txt', 'Bloodletter puts its old combat logs here, one file a day. You can delete them whenever you like.\r\n')
     v = open(game + '/Data/Gui/Default/Variables.xml', encoding='utf8', newline='').read(); a = v.index('<Root>') + 6; assert v.count('<Root>') == 1
     put('Gui/Default/Variables.xml', v[:a] + '\r\n    <Value name="tdbc_override" value="true" />\r\n    <Value name="dps_tick" value="0" />' + v[a:])
-    # The window's entry in the client's list of windows. The list goes beside Variables.xml, where the client looks before Data: a custom UI
-    # may clear Data/Gui/Customized or bring its own list there. In that case basic.lua adds the entry to it.
-    # The client's unfinished developer meter shares the setting and the hotkey, so it is kept for GMs only.
-    m = open(game + '/Data/Gui/Default/Modules.xml', encoding='utf8', newline='').read(); old = '<Module name="DamageMeterWindow" variable="dps_window" />'; assert m.count(old) == m.count('</Root>') == 1
-    entry = re.search(r'local ENTRY = \[\[\n(.*?)\]\]', open('basic.lua', encoding='utf8').read(), re.S)[1]
-    put('Gui/Default/Modules.xml', m.replace(old, old.replace(' />', ' criteria="dps_window &amp;&amp; stat:gmlevel!=0" />')).replace('</Root>', entry + '</Root>'))
     quiet = {156046308, 156499940, 125530884, 126197508}; ids = game + '/Data/text/en.tdbl'          # the four chat lines of /logcombat
     for page in (160, 14000):                    # the second one only because the game folder holds an older copy that the setting would bring back
         raw = text_page.resource(game + '/RDB', 1030002, text_page.page_instance(ids, page))[12:]; n, flags, texts = text_page.parse(raw)

@@ -571,6 +571,7 @@ function relay(what) {
     words += 1; note("window: " + what + " " + words);
     var was = Number(aa.GetValue()); aa.SetValue(was == 0 ? 1 : 0); aa.SetValue(was);
 }
+var begun = true;                // the rounds began on this map. If not, the player left again first, and the scripts of that map may still count
 function arrived() {             // from auto_login and auto_teleport, so the character is there. The rounds start 8 s later
     if (entered) { entered = false; return; }
     if (state == "live" || (state == "off" && ms() - stateAt < 9000)) { return; }      // the login calls several times, because this window may still be loading
@@ -578,9 +579,9 @@ function arrived() {             // from auto_login and auto_teleport, so the ch
 }
 function enter() {
     bodies = []; blows = []; owed = []; stray = {}; aimed = undefined; heldBody = undefined; aimId = 0; aim = "";
-    var held = state != "" || words == 0; stateAt = ms(); if (state != "back") { used = 5; }
+    var held = state != "" || words == 0; stateAt = ms(); if (state != "back") { used = begun ? 7 : used + 7; begun = false; }
     if (windowed()) { state = "live"; relay("arrived"); return; }
-    state = "off"; if (held && ms() - drawnAt < 1000) { relay("stopped"); }
+    state = "off"; begun = true; if (held && ms() - drawnAt < 1000) { relay("stopped"); }
 }
 // The client takes the 1 away while the player talks to somebody (16) and while the interface is hidden (128). The character is still there then, the
 // script's lines are obeyed as ever and no loading screen will come to start the rounds again: they just go on.
@@ -590,8 +591,9 @@ function modeChanged() {         // 1 the character is there, 32 a loading scree
     var leaves = (screenUp && !bit(lastMode, 32)) || (!there && present(lastMode));      // the last screen may still be up when the script starts
     if (bit(m, 16) && !bit(lastMode, 16)) { note("talking"); } if (bit(m, 128) && !bit(lastMode, 128)) { note("interface hidden"); } if (bit(m, 64) && !bit(lastMode, 64)) { note("logging out"); }
     lastMode = m; if (leaves || bit(m, 64)) { doorScreens(true); }
-    if (bit(m, 64)) { state = ""; entered = false; return; }
-    if ((state == "live" || state == "back") && leaves) { state = there ? "away" : "gone"; stateAt = ms(); relay("leaving"); return; }
+    if (bit(m, 64)) { state = ""; entered = false; begun = true; return; }
+    var early = state == "" && !there && (windowed() || ms() - drawnAt < 1000);      // before the first call: the login script still has lines to say
+    if ((state == "live" || state == "back" || early) && leaves) { state = there ? "away" : "gone"; stateAt = ms(); relay("leaving"); return; }
     if (state == "gone" && there && ms() - stateAt < 200) { state = "back"; relay("returned"); return; }      // "/reloadui" takes the 1 away and gives it back at once, no map loads that fast
     if (state == "gone") { if (there) { entered = true; enter(); } return; }        // a new map, and the screen still hides it
     if (state != "away") { return; }
@@ -637,7 +639,7 @@ function due(now) { var g = gap(now); return g <= 300 || now - askedAt + lag >= 
 function tick() {                // the log is closed until this returns
     var v = Number(script.GetValue()); if (v == 0) { check(); return; } if (v == 2) { showAll(); return; } if (v == 5) { arrived(); return; }
     var now = ms(); beat = now; rounds += 1;
-    if (state == "" || state == "back") { state = "live"; } if (rounds % 9200 == 0) { used += 1; } if (state == "live" && !windowed()) { state = "off"; doorScreens(true); relay("leaving"); return; }
+    begun = true; if (state == "" || state == "back") { state = "live"; } if (rounds % 9200 == 0) { used += 1; } if (state == "live" && !windowed()) { state = "off"; doorScreens(true); relay("leaving"); return; }
     if (opened != "") {
         if (files.length == 0 || files[files.length - 1].name != opened) { files.push({name: opened, pos: 0, tries: 0}); if (files.length > 60) { files.shift(); } }
         if (files.length == 1 && asking == undefined && due(now) && files[0].pos < LIVE_MAX && patience(files[0].pos) <= 48) { ask(true, now); probe = true; letGo(patience(files[0].pos)); }
@@ -689,7 +691,7 @@ function drain() {
     if (struck) { struck = false; hitAt = t; }
 }
 function step() {
-    frames += 1; drawnAt = ms();
+    frames += 1; drawnAt = ms(); if (!inWorld && !listed) { own(); }
     if (asking != undefined && frames - askedFrame > 300) { asking = undefined; }
     if (table != undefined) { drain(); }
     if (files.length > 1 && asking == undefined && queue.length == 0) { ask(false, ms()); }
@@ -891,7 +893,8 @@ function gear(mc, x, y, r) {     // eight teeth around a hole
 }
 function screen() {
     var v = Stage.visibleRect;
-    return v == undefined ? {x: 0, y: 0, width: Stage.width, height: Stage.height} : v;
+    // While the window loads, the game still centers it and the corner is somewhere else. It is at 0, 0 right after that.
+    return v == undefined ? {x: 0, y: 0, width: Stage.width, height: Stage.height} : {x: 0, y: 0, width: v.width, height: v.height};
 }
 function keepInside(mc) {
     var v = screen();
@@ -1161,10 +1164,29 @@ function credits() { welcome(); turnPage(PAGES.length - 1); greeting.count.text 
 function goodbye() { greeted = true; greeting.stopDrag(); greeting._visible = false; greeting = undefined; }       // hidden, never removed: removing a clip from its own button crashes the client
 
 // ---------------------------------------------------------------- the client's side
-function OnModuleActivated(config) {
+// The client has one list of windows, and a custom UI may bring its own in place of it. The meter is in none of them, so it can never be in the way
+// of another addon's window and no other addon can leave it out: the script that runs at login loads it with "/loadclip". What the list does for its
+// windows is done here: the meter is shown while the character is there, keeps its settings with the character's own and lies above the
+// game's middle layer. Up to version 0.9.5 it was in the list. If the client still read such a list at this start, it calls the two functions
+// below itself, and own() stays out of it.
+var listed = false; var inWorld = false; var kept = new com.GameInterface.DistributedValueBase("SkillDebugConfig"); var devMeter = new com.GameInterface.DistributedValueBase("dps_window");
+function OnModuleActivated(config) { listed = true; wake(config); }
+function OnModuleDeactivated() { return savedAs(); }
+function own() {
+    var m = Number(mode.GetValue()); var there = bit(m, 1) || bit(m, 2);
+    if (listed || there == inWorld || frames < 3) { return; }      // the list would have called by the second frame
+    inWorld = there; root._visible = there;
+    if (!there) { kept.SetValue(savedAs()); return; }
+    var loader = _global.GUIFramework.SFClipLoader; loader.SetClipLayer(loader.GetClipIndex(root), 2, 0);
+    wake(kept.GetValue());
+}
+function wake(config) {
     var i; var k; var n; var w;
     if (config != undefined) {
         if (Number(config.FindEntry("DmHello", 0)) == 1) { greeted = true; }
+        // The game has an unfinished meter for its developers on Ctrl+Alt+D. The list of versions up to 0.9.5 kept it closed, so it may be saved as open
+        // without anybody having seen it: closed once. After that it is the game's own again.
+        if (greeted && Number(config.FindEntry("DmDev", 0)) != 1 && devMeter.GetValue()) { devMeter.SetValue(false); }
         hidden = Number(config.FindEntry("DmHide", 0)) == 1;
         if (!bare && Number(config.FindEntry("DmDoors", 0)) == 1 && !localSplash.GetValue()) { localSplash.SetValue(true); }      // the game ended before doorScreens could put it back
         n = config.FindEntry("DmName", opt.name); opt.name = n == undefined ? "" : "" + n; opt.poll = between(Number(config.FindEntry("DmEvery", [3, 8, 12, 20, 40][between(Number(config.FindEntry("DmRate", 0)), 0, 4)])), FASTEST, SLOWEST);      // DmRate: version 0.9.0
@@ -1183,10 +1205,10 @@ function OnModuleActivated(config) {
     for (i = 0; i < wins.length; i++) { wins[i]._visible = !hidden; }
     changed = true;
 }
-function OnModuleDeactivated() {
+function savedAs() {
     var i; var k; var w; var a = new com.Utils.Archive();
     if (panel != undefined) { closeSettings(); }
-    a.AddEntry("DmDoors", bare || localSplash.GetValue() ? 1 : 0); a.AddEntry("DmName", opt.name); a.AddEntry("DmEvery", opt.poll); a.AddEntry("DmBar", opt.bar); a.AddEntry("DmFont", opt.font); a.AddEntry("DmBack", opt.back); a.AddEntry("DmHead", opt.head); a.AddEntry("DmN", wins.length); a.AddEntry("DmHello", greeted ? 1 : 0); a.AddEntry("DmHide", hidden ? 1 : 0);
+    a.AddEntry("DmDoors", bare || localSplash.GetValue() ? 1 : 0); a.AddEntry("DmName", opt.name); a.AddEntry("DmEvery", opt.poll); a.AddEntry("DmBar", opt.bar); a.AddEntry("DmFont", opt.font); a.AddEntry("DmBack", opt.back); a.AddEntry("DmHead", opt.head); a.AddEntry("DmN", wins.length); a.AddEntry("DmHello", greeted ? 1 : 0); a.AddEntry("DmDev", 1); a.AddEntry("DmHide", hidden ? 1 : 0);
     for (i = 0; i < wins.length; i++) {
         w = wins[i]; k = i == 0 ? "" : "" + i;
         a.AddEntry("DmX" + k, w._x); a.AddEntry("DmY" + k, w._y); a.AddEntry("DmW" + k, w.wide); a.AddEntry("DmH" + k, w.high); a.AddEntry("DmM" + k, w.mode);
@@ -1204,11 +1226,11 @@ wheel.onMouseWheel = function(delta) {
 };
 var keys = {};
 keys.onKeyDown = function() { if (panel != undefined && Key.getCode() == 13) { Selection.setFocus(null); } };
-var place = firstPlace(); addWindow(place.x, place.y, 300, 200, 0);
+var place = firstPlace(); addWindow(place.x, place.y, 300, 200, 0); wins[0]._visible = false;      // until its settings are read. Not the whole movie: the client plays no frames of a hidden one
 wheel.onMouseDown = clicked;
 Mouse.addListener(wheel); Key.addListener(keys);
 var names = new LoadVars(); names.onData = readTable; names.load("DamageMeter.txt");
-var script = new com.GameInterface.DistributedValueBase("dps_tick"); script.SignalChanged = {Emit: tick}; mode.SignalChanged = {Emit: modeChanged};
+var script = new com.GameInterface.DistributedValueBase("dps_tick"); script.SignalChanged = {Emit: tick}; mode.SignalChanged = {Emit: function() { modeChanged(); own(); }};
 var timer = setInterval(function() { hook(); whoAmI(); draw(); }, 1000);
 this.onEnterFrame = step;
 this.onUnload = function() {

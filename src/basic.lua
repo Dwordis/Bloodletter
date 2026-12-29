@@ -1,9 +1,9 @@
 -- Bloodletter damage meter: runs when the game starts, then loads the game's own basic.lua. It does three things.
 --
--- 1. It keeps the meter's window in the game's list of windows. Our copies of the game's two lists in Gui/Default are made again when the
--- game's own lists in Data/Gui/Default were changed, for example by another addon. If a custom UI brings its own list
--- (Data/Gui/Customized/Modules.xml), the meter's one entry is added to it. Everything else in the lists stays as it is. The game has read
--- them by then, so a change counts from the next start on.
+-- 1. It leaves the game's list of windows alone. A custom UI may bring its own list, so the meter is in none: a script of the login loads it
+-- with the game's command "/loadclip", after everything a custom UI brings. Versions up to 0.9.5 had an entry in the lists. That is taken out
+-- again here, and then a custom UI's list is just as its maker wrote it. Only two settings are added to the game's list of settings, in our
+-- copy of it in Gui/Default, which is made again when the game's own was changed.
 --
 -- 2. It runs the switch that starts and stops the live numbers.
 -- The meter reads the combat log in rounds: a script closes the log, the window reads it, the script opens it again. On a loading screen the
@@ -23,52 +23,37 @@
 -- 3. It tidies the combat logs, at the start of the game and each time the window calls.
 -- The game writes one log a minute while the meter runs. This puts them together into one file a day in the folder CombatLogs.
 -- Only logs made by the meter are touched: they were switched on more than once. A log you started yourself stays where it is.
-local ENTRY = [[
-  <Module name="DamageMeter" movie="DamageMeter.swf" flags="GMF_CFG_STORE_USER_CONFIG | GMF_DONT_UNLOAD" depth_layer="Top"
-    sub_depth="0" config_name="SkillDebugConfig"
-    criteria="guimode &amp; (GUIMODEFLAGS_INPLAY | GUIMODEFLAGS_ENABLEALLGUI)" />
-]]
 local VALUES = '\r\n    <Value name="tdbc_override" value="true" />\r\n    <Value name="dps_tick" value="0" />'
 local function read(path) local f = io.open(path, "rb"); if not f then return nil end; local t = f:read("*a"); f:close(); return t end
 local function write(path, text) local f = io.open(path, "wb"); if not f then return end; f:write(text); f:close() end
-local function add(list)                 -- a list of windows with our entry, or nil
-    list = list:gsub('[ \t]*<Module name="DamageMeter" .-/>[ \t]*\r?\n?', "")
-    -- The game's unfinished developer meter reacts to the same key and setting: for game staff only.
-    local a, b = list:find('<Module name="DamageMeterWindow" variable="dps_window" />', 1, true)
-    if a then list = list:sub(1, b - 3) .. ' criteria="dps_window &amp;&amp; stat:gmlevel!=0" />' .. list:sub(b + 1) end
-    a = list:find("</Root>", 1, true); return a and list:sub(1, a - 1) .. ENTRY .. list:sub(a)
+local function clean(list)               -- a list of windows as it was before a version up to 0.9.5 added the meter to it
+    return (list:gsub('[ \t]*<Module name="DamageMeter" .-/>[ \t]*\r?\n?', ""):gsub(' criteria="dps_window &amp;&amp; stat:gmlevel!=0"', ""))
 end
-local function refresh(name, make)       -- our copy of one of the game's lists
-    local own = read("Data/Gui/Default/" .. name); local want = own and make(own)
-    if want and want ~= read("Gui/Default/" .. name) then write("Gui/Default/" .. name, want) end
-end
-local function register()
-    os.remove("Gui/Default/Modules.bxml")                    -- the game's own quick copy of our list: made again at every start, so that an update counts at once
-    refresh("Modules.xml", add)
-    refresh("Variables.xml", function(list)
-        local _, b = list:find("<Root>", 1, true); return b and list:sub(1, b) .. VALUES .. list:sub(b + 1)
-    end)
-    local custom = "Data/Gui/Customized/Modules"; local own = read("Data/Gui/Default/Modules.xml"); local there = read(custom .. ".xml")
-    local function revision(text) return text:sub(1, 200):match("%$Change:%s*(%d+)") end
-    -- The game ignores a customized list made for another version of its own.
-    if not own or not there or revision(there) ~= revision(own) then return end
-    if not there:find('"DamageMeter.swf"', 1, true) then write(custom .. "-before-Bloodletter.xml", there) end
-    -- Some UIs come with a program that changes the list for as long as the game runs, and puts this second file back afterwards.
+local function listed(list) return list and list:find('"DamageMeter.swf"', 1, true) end
+local function unregister()
+    -- The list in Gui/Default was made by the meter. The game has read it by now, and without it takes its own in Data again.
+    local made = "Gui/Default/Modules"; if listed(read(made .. ".xml")) then os.remove(made .. ".xml"); os.remove(made .. ".bxml") end
+    local custom = "Data/Gui/Customized/Modules"
     for _, path in ipairs{custom .. ".xml", custom .. ".xml.backup"} do
-        local old = read(path); local list = old and add(old); if list and list ~= old then write(path, list) end
+        local list = read(path); if listed(list) then write(path, clean(list)) end
     end
+    local before, now = read(custom .. "-before-Bloodletter.xml"), read(custom .. ".xml")
+    if before and now and before:gsub("\r", "") == now:gsub("\r", "") then os.remove(custom .. "-before-Bloodletter.xml") end
+end
+local function settings()                -- our copy of the game's list of settings, with two more
+    local own = read("Data/Gui/Default/Variables.xml"); local _, b = (own or ""):find("<Root>", 1, true)
+    local want = b and own:sub(1, b) .. VALUES .. own:sub(b + 1)
+    if want and want ~= read("Gui/Default/Variables.xml") then write("Gui/Default/Variables.xml", want) end
 end
 -- The meter's part in the two scripts that the game runs at login and after a zone change. What a custom UI or a player has in them stays,
 -- and runs first. The last picture of a loading screen takes 5 seconds to fade, and until then the game shows no new one, so without a
 -- warning the character can be gone again. For that long only names of script files follow, which this file can empty.
 -- The wait at the start is needed: the first lines of a script run where it was started, and that may be in the drawing of a frame.
--- The game only starts to load the window when the character is there, so at the first login the window may miss the first call. The login
--- therefore calls again a few times, with a script file that is emptied as soon as the window has answered. Later on the window is there.
-local FIRST = "# Bloodletter damage meter: starts the live numbers\n/delay 200\n/option dps_tick 5\n/option dps_tick 0\n/delay 500\n/bloodletteron\n"
-local START = FIRST .. "/delay 7500\n/bloodletterloop\n"
-local CALLS = {300, 500, 500, 700, 1000, 1000, 1500}
-local LOGIN = FIRST; for _, wait in ipairs(CALLS) do LOGIN = LOGIN .. "/delay " .. wait .. "\n/bloodlettercall\n" end
-LOGIN = LOGIN .. "/delay 2000\n/bloodletterloop\n"
+-- With some custom UIs (StrangeUI) the client starts these scripts twice at every arrival. The second one goes first and the rest of the other waits
+-- behind it for 8 seconds or more, and by then the next loading screen may be up. So they have nothing but waits and names of our files in them.
+local TITLE = "# Bloodletter damage meter: starts the live numbers\n"
+local START = TITLE .. "/delay 200\n/bloodletterload\n/delay 500\n/bloodletteron\n/delay 7500\n/bloodletterloop\n"
+local LOGIN = TITLE .. "/delay 50\n/bloodletterload\n/delay 500\n/bloodletteron\n/delay 2000\n/bloodletterloop\n"
 local function scripts()
     for _, name in ipairs{"auto_login", "auto_teleport"} do
         local path = "Scripts/" .. name; local there = read(path) or ""; local others = there; local a, b
@@ -90,13 +75,22 @@ local ROUND = "/logcombat off\n/option dps_tick 1\n/logcombat on\n/option dps_ti
 local ROUNDS = 9200
 local HEAD = "# Bloodletter damage meter: the switch of the live numbers, see basic.lua\n"
 local EMPTY = "# Bloodletter damage meter: empty while the live numbers are off\n"
-local STOP = HEAD .. "abort\n"               -- ends what an older run left waiting in its chat tab
+local STOP = HEAD .. "abort\n"               -- ends what an older run left waiting, also without live numbers
 local GUARD = HEAD .. "/delay 1500\n/bloodletterback\n"
+local WAIT = GUARD .. "/bloodletterloop\n"  -- the same for a login script that comes to its last line while the guard is up
 local LOOP = HEAD .. ROUND:rep(ROUNDS) .. "/bloodletterloop\n"
-local CALL = HEAD .. "/option dps_tick 5\n/option dps_tick 0\n"          -- only from the start of the game to the window's first answer
+-- "/loadclip" loads the window and does nothing when it is there already. dps_tick 5 tells the window that the script runs. At the first login it is
+-- still loading and misses that, so until its first answer the call comes a few times more, and the rounds follow after 8 seconds. Later on the
+-- window is there.
+local CALL = HEAD .. "/option dps_tick 5\n/option dps_tick 0\n"
+local LOAD = HEAD .. "/loadclip DamageMeter.swf\n/option dps_tick 5\n/option dps_tick 0\n"
 local ON = "# Bloodletter damage meter: a loading screen is over\n/option MaxChatScrollbackSize 5000\n/logcombat on\n"
-local function put(guard, loop, back, start, call)
-    local files = {logcombat = guard, bloodletterloop = loop or EMPTY, bloodletterback = back or STOP, bloodletterstart = start or STOP, bloodlettercall = call or EMPTY, bloodletteron = guard and EMPTY or ON}
+local FIRST = ON; for _, wait in ipairs{300, 500, 500, 700, 1000, 1000, 1500} do FIRST = FIRST .. "/delay " .. wait .. "\n/bloodlettercall\n" end
+FIRST = FIRST .. "/delay 2000\n/bloodletterloop\n"
+local function put(guard, loop, back, start, first)
+    local off = not (guard or loop or first)        -- no live numbers and so no guard: the login scripts say what they have to at once and end
+    local files = {logcombat = guard, bloodletterloop = loop or guard and WAIT or off and STOP or EMPTY, bloodletterback = back or STOP, bloodletterstart = start or STOP,
+        bloodletterload = guard and EMPTY or off and LOAD .. ON or LOAD, bloodlettercall = first and CALL or EMPTY, bloodletteron = guard and EMPTY or first and FIRST or off and STOP or ON}
     for name, text in pairs(files) do write("Scripts/" .. name, text) end
     if not guard then os.remove("Scripts/logcombat") end
     for name, text in pairs(files) do if read("Scripts/" .. name) ~= text then return false end end
@@ -120,7 +114,7 @@ local function switch()                      -- the window's newest word, if the
         -- after the wait is again one that the guard of such a teleport stops.
         if not put(nil, LOOP, HEAD .. "/delay 5500\n/logcombat on\n/option MaxChatScrollbackSize 5000\n") then put() end
     elseif word == "refused" then put(GUARD, nil, HEAD .. "/delay 7500\n/bloodletterstart\n", HEAD .. "/option dps_tick 5\n/option dps_tick 0\n/delay 500\n/bloodletteron\n")
-    elseif word == "start" then put(nil, nil, nil, nil, CALL)
+    elseif word == "start" then put(nil, nil, nil, nil, true)
     else put() end
     return word
 end
@@ -162,7 +156,8 @@ local function tidy()
         if safe then for i = 1, #done do os.remove(done[i]) end end      -- only once the day's file has everything
     end
 end
-pcall(register)
+pcall(unregister)
+pcall(settings)
 pcall(scripts)
 local fine, word = pcall(switch); if not fine then pcall(put) end
 if word and word ~= "returned" and word ~= "refused" then pcall(tidy) end
