@@ -568,11 +568,13 @@ function windowed() { return Number(display.GetValue()) != 0; }
 function bit(m, b) { return Math.floor(m / b) % 2 == 1; }
 function note(what) { com.GameInterface.LogBase.Print(5, "Bloodletter", what); }       // a line in the game's own log, to see afterwards what happened
 function relay(what) {
+    if (lacking) { return; }
     words += 1; note("window: " + what + " " + words);
     var was = Number(aa.GetValue()); aa.SetValue(was == 0 ? 1 : 0); aa.SetValue(was);
 }
 var begun = true;                // the rounds began on this map. If not, the player left again first, and the scripts of that map may still count
 function arrived() {             // from auto_login and auto_teleport, so the character is there. The rounds start 8 s later
+    if (lacking) { return; }
     if (entered) { entered = false; return; }
     if (state == "live" || (state == "off" && ms() - stateAt < 9000)) { return; }      // the login calls several times, because this window may still be loading
     var login = state == ""; enter(); if (login) { used += 7; }      // those calls are scripts too
@@ -590,7 +592,7 @@ function modeChanged() {         // 1 the character is there, 32 a loading scree
     var m = Number(mode.GetValue()); var there = present(m); var screenUp = bit(m, 32);
     var leaves = (screenUp && !bit(lastMode, 32)) || (!there && present(lastMode));      // the last screen may still be up when the script starts
     if (bit(m, 16) && !bit(lastMode, 16)) { note("talking"); } if (bit(m, 128) && !bit(lastMode, 128)) { note("interface hidden"); } if (bit(m, 64) && !bit(lastMode, 64)) { note("logging out"); }
-    lastMode = m; if (leaves || bit(m, 64)) { doorScreens(true); }
+    lastMode = m; if (lacking) { return; } if (leaves || bit(m, 64)) { doorScreens(true); }
     if (bit(m, 64)) { state = ""; entered = false; begun = true; return; }
     var early = state == "" && !there && (windowed() || ms() - drawnAt < 1000);      // before the first call: the login script still has lines to say
     if ((state == "live" || state == "back" || early) && leaves) { state = there ? "away" : "gone"; stateAt = ms(); relay("leaving"); return; }
@@ -845,7 +847,22 @@ function turn(w, by) {
     if (w.sel < -1) { w.sel = fights.length; }
     show(w);
 }
+// The setting "dps_tick" and the empty texts for the chat lines of "/logcombat" are files in the folders Gui and text beside the game's program. The client reads
+// them once, when it starts. Without them each round would write into the player's chat, so there are no rounds then. basic.lua puts missing files back, and from
+// the next start on they count.
+var SETTINGS = com.GameInterface.DistributedValueBase; var lacking = false; var putBack = 0; var skipped = false;      // skipped: basic.lua found every file at this start, and still the game did not read them
+function lookForFiles() {
+    if (!SETTINGS.DoesVariableExist("dps_tick")) { SETTINGS.AddVariable("dps_tick", 0, false); lacking = true; }      // so that "/bloodletter" can still show the window
+    if (com.Utils.LDBFormat.LDBGetText(160, 125530884) == "You have already started logging combat messages.") { lacking = true; }
+    if (!lacking) { return; }
+    note("files were missing at the start");
+    var look = function(name, part) { var lv = new LoadVars(); lv.onData = function(src) { if (src != undefined && src.length > 0 && (part == "" || src.indexOf(part) >= 0)) { putBack += 1; } }; lv.load(LOG_DIR + name); };
+    look("Gui/Default/Variables.xml", "dps_tick"); look("text/en/00000160.tdbc", "");
+    var last = new LoadVars(); last.onData = function(src) { skipped = src != undefined && src.indexOf("basic.lua last did") >= 0 && src.indexOf("files were missing") < 0; note(skipped ? "the files are there but were not read" : "the files were not there"); }; last.load(LOG_DIR + "Scripts/bloodletterstate");
+}
 function hint() {
+    if (lacking && putBack == 2 && skipped) { return "The game skipped the meter's settings.\nPlease send a picture of this to\n@gangsta_2000 on Discord."; }
+    if (lacking) { return putBack == 2 ? "One more start is needed.\nClose the game and start it again:\nmissing files were put back." : "Some of the meter's files are missing.\nClose the game, copy everything in the\nzip into the game folder, start it again."; }
     if (state == "off") { return "Live numbers need the display mode\n\"Windowed (Fullscreen)\".\nThey start after the next loading screen."; }
     if (good != 0) { return ""; }
     if (ms() - Math.max(born, stateAt) < 25000) { return "Waiting for the combat log"; }
@@ -1280,7 +1297,7 @@ watchScreen(); var place = firstPlace(); addWindow(place.x, place.y, 300, 200, 0
 wheel.onMouseDown = clicked;
 Mouse.addListener(wheel); Key.addListener(keys);
 var names = new LoadVars(); names.onData = readTable; names.load("DamageMeter.txt");
-var script = new com.GameInterface.DistributedValueBase("dps_tick"); script.SignalChanged = {Emit: tick}; mode.SignalChanged = {Emit: function() { modeChanged(); own(); }};
+lookForFiles(); var script = new com.GameInterface.DistributedValueBase("dps_tick"); script.SignalChanged = {Emit: tick}; mode.SignalChanged = {Emit: function() { modeChanged(); own(); }};
 var timer = setInterval(function() { watchScreen(); hook(); whoAmI(); draw(); }, 1000);
 this.onEnterFrame = step;
 this.onUnload = function() {

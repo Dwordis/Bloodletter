@@ -1,4 +1,4 @@
--- Bloodletter damage meter: runs when the game starts, then loads the game's own basic.lua. It does three things.
+-- Bloodletter damage meter: runs when the game starts, then loads the game's own basic.lua. It does four things.
 --
 -- 1. It leaves the game's list of windows alone. A custom UI may bring its own list, so the meter is in none: a script of the login loads it
 -- with the game's command "/loadclip", after everything a custom UI brings. Versions up to 0.9.5 had an entry in the lists. That is taken out
@@ -20,7 +20,11 @@
 --   stopped   no live numbers wanted: no guard, no rounds
 -- Without such a line nothing is started, so if any part of this fails there are no live numbers, but no chat either.
 --
--- 3. It tidies the combat logs, at the start of the game and each time the window calls.
+-- 3. It puts missing files back. This file can write files but make no folders, and some players copy only a part of the zip. So the zip has the folders a
+-- second time beside the window, and a missing one is moved to its place. The game has read its settings by then, so they count from its next start on. Until
+-- then there are no live numbers, because the game would print a line in the player's chat with each round, and the window says that one more start is needed.
+--
+-- 4. It tidies the combat logs, at the start of the game and each time the window calls.
 -- The game writes one log a minute while the meter runs. This puts them together into one file a day in the folder CombatLogs.
 -- Only logs made by the meter are touched: they were switched on more than once. A log you started yourself stays where it is.
 local VALUES = '\r\n    <Value name="tdbc_override" value="true" />\r\n    <Value name="dps_tick" value="0" />'
@@ -40,10 +44,25 @@ local function unregister()
     local before, now = read(custom .. "-before-Bloodletter.xml"), read(custom .. ".xml")
     if before and now and before:gsub("\r", "") == now:gsub("\r", "") then os.remove(custom .. "-before-Bloodletter.xml") end
 end
-local function settings()                -- our copy of the game's list of settings, with two more
-    local own = read("Data/Gui/Default/Variables.xml"); local _, b = (own or ""):find("<Root>", 1, true)
-    local want = b and own:sub(1, b) .. VALUES .. own:sub(b + 1)
-    if want and want ~= read("Gui/Default/Variables.xml") then write("Gui/Default/Variables.xml", want) end
+local function settings()                -- our copy of the game's list of settings, with two more. The list of another addon keeps all it has and gets what it lacks
+    local own = read("Data/Gui/Default/Variables.xml"); local _, b = (own or ""):find("<Root>", 1, true); if not b then return end
+    local list = read("Gui/Default/Variables.xml"); local _, at = (list or ""):find("<Root>", 1, true)
+    if not at then write("Gui/Default/Variables.xml", own:sub(1, b) .. VALUES .. own:sub(b + 1)); return end
+    local lacks = ""; local has = list:gsub("<!%-%-.-%-%->", "")
+    for line, name in (VALUES .. own:gsub("<!%-%-.-%-%->", "")):gmatch('(<Value%s+name="([^"]+)"[^>]*/>)') do
+        if not has:find('"' .. name .. '"', 1, true) then lacks = lacks .. "\r\n    " .. line end
+    end
+    if lacks ~= "" then write("Gui/Default/Variables.xml", list:sub(1, at) .. lacks .. list:sub(at + 1)) end
+end
+local SPARE = "Data/Gui/Default/Flash/DamageMeter/"; local TEXTS = {"text/en/00000160.tdbc", "text/en/00014000.tdbc"}
+local function found()                   -- did the game find everything when it started? Only right before anything is put back
+    local list = read("Gui/Default/Variables.xml") or ""; local all = list:find('"dps_tick"', 1, true) and list:find('"tdbc_override"', 1, true)
+    for _, name in ipairs(TEXTS) do all = all and read(name) end
+    return all and true or false
+end
+local function folders()                 -- a folder that is there stays as it is: Windows does not move another one over it
+    for _, name in ipairs{"Gui", "Gui/Default", "Scripts", "text", "text/en"} do os.rename(SPARE .. name, name) end
+    for _, name in ipairs(TEXTS) do local spare = not read(name) and read(SPARE .. name); if spare then write(name, spare) end end
 end
 -- The meter's part in the two scripts that the game runs at login and after a zone change. What a custom UI or a player has in them stays,
 -- and runs first. The last picture of a loading screen takes 5 seconds to fade, and until then the game shows no new one, so without a
@@ -87,23 +106,26 @@ local LOAD = HEAD .. "/loadclip DamageMeter.swf\n/option dps_tick 5\n/option dps
 local ON = "# Bloodletter damage meter: a loading screen is over\n/option MaxChatScrollbackSize 5000\n/logcombat on\n"
 local FIRST = ON; for _, wait in ipairs{300, 500, 500, 700, 1000, 1000, 1500} do FIRST = FIRST .. "/delay " .. wait .. "\n/bloodlettercall\n" end
 FIRST = FIRST .. "/delay 2000\n/bloodletterloop\n"
-local function put(guard, loop, back, start, first)
+local function put(guard, loop, back, start, first, bare)      -- bare: only the window, because the game does not know the setting that the other lines change
     local off = not (guard or loop or first)        -- no live numbers and so no guard: the login scripts say what they have to at once and end
     local files = {logcombat = guard, bloodletterloop = loop or guard and WAIT or off and STOP or EMPTY, bloodletterback = back or STOP, bloodletterstart = start or STOP,
-        bloodletterload = guard and EMPTY or off and LOAD .. ON or LOAD, bloodlettercall = first and CALL or EMPTY, bloodletteron = guard and EMPTY or first and FIRST or off and STOP or ON}
+        bloodletterload = guard and EMPTY or bare and HEAD .. "/loadclip DamageMeter.swf\n" or off and LOAD .. ON or LOAD, bloodlettercall = first and CALL or EMPTY, bloodletteron = guard and EMPTY or first and FIRST or off and STOP or ON}
     for name, text in pairs(files) do write("Scripts/" .. name, text) end
     if not guard then os.remove("Scripts/logcombat") end
     for name, text in pairs(files) do if read("Scripts/" .. name) ~= text then return false end end
     return read("Scripts/logcombat") == guard
 end
+local complete = found()
+local MISSING = "# files were missing when the game started\n"
 local function switch()                      -- the window's newest word, if there is a new one; "start" when the game was just started
     local f = io.open("AgeOfConan.log", "rb"); if not f then put(); return end
     local game = f:read("*l") or ""; local size = f:seek("end"); f:seek("set", math.max(0, size - 65536)); local text = f:read("*a") or ""; f:close()
     local line, word; for a, b in text:gmatch("(%[[^\r\n]- Scaleform%.Bloodletter %- window: (%a+) %d+)") do line, word = a, b end
     local before = read("Scripts/bloodletterstate") or ""; local same = before:find(game, 1, true) and game ~= ""
-    if same and (not line or before:find(line, 1, true)) then return end       -- the graphics were set up again for another reason
+    if same and (before:find(MISSING, 1, true) or not line or before:find(line, 1, true)) then return end       -- the graphics were set up again for another reason
     if not same then line, word = "", "start" end
-    write("Scripts/bloodletterstate", "# Bloodletter damage meter: what basic.lua last did\n# " .. game .. "\n# " .. line .. "\n")
+    write("Scripts/bloodletterstate", "# Bloodletter damage meter: what basic.lua last did\n# " .. game .. "\n# " .. line .. "\n" .. (word == "start" and not complete and MISSING or ""))
+    if word == "start" and not complete then put(nil, nil, nil, nil, nil, true); return word end
     if word == "arrived" then
         -- Only with a guard that can be made and taken away again.
         if not (put(GUARD) and put(nil, LOOP)) then put() end
@@ -156,6 +178,7 @@ local function tidy()
         if safe then for i = 1, #done do os.remove(done[i]) end end      -- only once the day's file has everything
     end
 end
+pcall(folders)
 pcall(unregister)
 pcall(settings)
 pcall(scripts)

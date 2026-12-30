@@ -55,11 +55,17 @@ Windows only asks to replace files if you had an older version of Bloodletter. I
 2. If you copied the files while the game was open, close it and start it again.
 3. Type `/bloodletter` in the chat. That loads the meter if it is not there, and shows it if it was closed with its x.
 
+### The meter shows no numbers?
+
+- **"One more start is needed"**: some of the meter's files were missing, and it has put them back. Close the game and start it again.
+- **"Some of the meter's files are missing"**: close the game and copy everything in the zip into the game folder once more. The folders `Gui` and `text` belong right next to `AgeOfConan.exe`, not into `Data`.
+- **"The game skipped the meter's settings"**: all files are there, but the game did not read them. Please send me a picture of it on Discord: @gangsta_2000.
+
 To find the game folder, right-click the game's shortcut and choose **Open file location**, or in Steam: **Manage**, **Browse local files**.
 
 **Updating:** drag the new files in and replace the old ones.
 
-**Removing:** delete the files you copied, including `basic.lua` and the `Gui` folder in the game folder. In the `Scripts` folder, delete `bloodletterstate`, `auto_login`, `auto_teleport` and, if it is there, `logcombat` too, which Bloodletter makes while the game runs. If your UI has its own lines in them, delete only from the first line that starts with `# Bloodletter damage meter` to the end.
+**Removing:** delete the files you copied, including `basic.lua` and the `Gui` folder in the game folder, and the folder `Data\Gui\Default\Flash\DamageMeter`. In the `Scripts` folder, delete `bloodletterstate`, `auto_login`, `auto_teleport` and, if it is there, `logcombat` too, which Bloodletter makes while the game runs. If your UI has its own lines in them, delete only from the first line that starts with `# Bloodletter damage meter` to the end.
 
 ## Compatibility
 

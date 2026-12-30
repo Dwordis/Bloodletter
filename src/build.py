@@ -79,4 +79,6 @@ if __name__ == '__main__':
     for page in (160, 14000):                    # the second one only because the game folder holds an older copy that the setting would bring back
         raw = text_page.resource(game + '/RDB', 1030002, text_page.page_instance(ids, page))[12:]; n, flags, texts = text_page.parse(raw)
         put('text/en/%08d.tdbc' % page, text_page.build(n, flags, [(i, w, b'' if page == 160 and i in quiet else x) for i, w, x in texts]))
+    # The folders beside the game's program once more, for players who copied only a part: basic.lua can move a folder but not make one.
+    for d in ('Gui', 'Scripts', 'text'): shutil.copytree('out/' + d, 'out/' + flash + 'DamageMeter/' + d)
     print(len(tiles), 'icons', sheet.size, 'swf', os.path.getsize(p) // 1024, 'KB, table', os.path.getsize(t) // 1024, 'KB')
